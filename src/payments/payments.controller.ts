@@ -9,6 +9,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PaymentsService } from './payments.service';
 import { InitPaymentDto } from './dto/init-payment.dto';
 import { WebhookDto } from './dto/webhook.dto';
+import { WebhookSignatureGuard } from './guards/webhook-signature.guard';
 
 @Controller('payments')
 export class PaymentsController {
@@ -24,8 +25,9 @@ export class PaymentsController {
   }
 
   /**
-   * WEBHOOK SIMULÉ (pas protégé volontairement)
+   * WEBHOOK : réservé aux appels signés (voir WebhookSignatureGuard)
    */
+  @UseGuards(WebhookSignatureGuard)
   @Post('webhook')
   webhook(@Body() dto: WebhookDto) {
     return this.paymentsService.handleWebhook(dto.reference, dto.status);
