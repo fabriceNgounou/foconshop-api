@@ -6,7 +6,9 @@ import { join } from 'path';
 import * as fs from 'fs';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, {
+    rawBody: true, // nécessaire pour vérifier la signature du webhook de paiement
+  });
 
   // ✅ CORS
   app.enableCors({

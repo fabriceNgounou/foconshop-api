@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
 import { CreateOrderDto } from './dto/create-order-item-dto';
 import { OrderStatus } from '@prisma/client';
 
@@ -85,7 +86,7 @@ export class OrdersController {
   /* ========================= VENDOR ========================= */
 
   // ✅ Voir ses commandes
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Get('vendor/my-orders')
   getVendorOrders(@Req() req: any) {
     return this.ordersService.findOrdersForVendor(
@@ -94,7 +95,7 @@ export class OrdersController {
   }
 
   // ✅ Modifier statut (PENDING → PAID / CANCELLED)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Patch('vendor/:id/status')
   updateOrderStatusByVendor(
     @Param('id', ParseIntPipe) orderId: number,
