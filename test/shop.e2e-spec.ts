@@ -289,6 +289,91 @@ describe('Commande à la livraison', () => {
   });
 });
 
+describe('Vente au Gabon', () => {
+  const gabon = { ...address, phone: '074 81 52 26', country: ' gabon ' };
+  const sell = (data: object) =>
+    as('vendeur').patch(
+      `/products/${ids.vendeurProduct}/variants/${ids.vendeurRouge}`,
+      data,
+    );
+
+  it('refuse un modèle sans prix Gabon, sans toucher au stock', async () => {
+    const { body } = await guestOrder({ address: gabon }).expect(400);
+    expect(body.message).toContain("n'est pas encore vendu au Gabon");
+    expect(await stock(ids.vendeurRouge)).toBe(5);
+    expect(await prisma.order.count()).toBe(0);
+  });
+
+  it('applique le prix et les frais du Gabon, pas ceux du Cameroun', async () => {
+    await sell({ priceGabon: 20000 }).expect(200);
+    const quote = (extra: object) =>
+      as().post('/orders/quote', {
+        items: [{ variantId: ids.vendeurRouge, quantity: 2 }],
+        ...extra,
+      });
+    expect((await quote({ city: 'Libreville' })).body).toMatchObject({
+      subtotal: 24000,
+      deliveryFee: null,
+    });
+    // Frais vides : jamais ceux du Cameroun, même avec une ville.
+    expect(
+      (await quote({ country: 'Gabon', city: 'Libreville' })).body,
+    ).toMatchObject({ subtotal: 40000, deliveryFee: null, total: 40000 });
+
+    await sell({ deliveryFeeGabon: 3000 }).expect(200);
+    const { body } = await guestOrder({ address: gabon }).expect(201);
+    expect(body).toMatchObject({
+      subtotal: 40000,
+      deliveryFee: 3000,
+      totalAmount: 43000,
+      deliveryType: 'INTER_CITY',
+      address: { country: 'Gabon' },
+      payment: { amount: 43000 },
+    });
+    expect((await quote({ city: 'Douala' })).body).toMatchObject({
+      subtotal: 24000,
+      deliveryFee: 500,
+    });
+    await settle();
+    expect(mails[0].html).toContain('Gabon');
+  });
+
+  it('applique la promotion au prix du Gabon et garde les deux prix au panier', async () => {
+    await sell({ priceGabon: 20000 }).expect(200);
+    await prisma.promotion.create({
+      data: {
+        productId: ids.vendeurProduct,
+        type: 'PERCENTAGE',
+        value: 10,
+        startAt: new Date(Date.now() - 1000),
+        endAt: new Date(Date.now() + 1e6),
+      },
+    });
+    const { body } = await guestOrder({ address: gabon }).expect(201);
+    expect(body.items[0]).toMatchObject({
+      unitPrice: 18000,
+      originalUnitPrice: 20000,
+    });
+    for (const variantId of [ids.vendeurRouge, ids.vendeurNoir]) {
+      await as('client')
+        .post('/cart/items', { variantId, quantity: 1 })
+        .expect(201);
+    }
+    const cart = await as('client').get('/cart').expect(200);
+    expect(cart.body.items).toMatchObject([
+      { unitPrice: 10800, unitPriceGabon: 18000 },
+      { unitPrice: 9000, unitPriceGabon: null },
+    ]);
+  });
+
+  it('laisse le vendeur retirer un modèle du Gabon, mais pas le brader à 0', async () => {
+    await sell({ priceGabon: 0 }).expect(400);
+    await sell({ priceGabon: 20000 }).expect(200);
+    await sell({ priceGabon: null, deliveryFeeGabon: null }).expect(200);
+    await guestOrder({ address: gabon }).expect(400);
+  });
+});
+
 describe('Suivi de la commande', () => {
   const place = async (items?: object[]) =>
     (

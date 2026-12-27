@@ -45,6 +45,13 @@ export class CartService {
       cart.items.map(async (item) => ({
         ...item,
         unitPrice: await this.currentPrice(item.productVariant),
+        unitPriceGabon:
+          item.productVariant.priceGabon === null
+            ? null
+            : await this.currentPrice({
+                productId: item.productVariant.productId,
+                price: item.productVariant.priceGabon,
+              }),
       })),
     );
     return { ...cart, items };

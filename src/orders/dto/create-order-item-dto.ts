@@ -38,6 +38,11 @@ export class QuoteOrderDto {
   @IsString()
   @MaxLength(100)
   city?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  country?: string;
 }
 
 export class CreateOrderDto {

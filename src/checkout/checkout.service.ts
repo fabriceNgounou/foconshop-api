@@ -31,7 +31,7 @@ export class CheckoutService {
 
   async quote(userId: number, addressId: number) {
     const { cart, address } = await this.load(userId, addressId);
-    return this.ordersService.quote(cart.items, address.city);
+    return this.ordersService.quote(cart.items, address.city, address.country);
   }
 
   async confirmCheckout(userId: number, addressId: number) {

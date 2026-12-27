@@ -25,4 +25,16 @@ export class UpdateProductVariantDto {
   @IsInt()
   @Min(0)
   interCityDeliveryFee?: number;
+
+  /** Vide (null) : pas vendu au Gabon. */
+  @IsOptional()
+  @IsNumber()
+  @Min(1, { message: 'Le prix au Gabon doit être supérieur à 0' })
+  priceGabon?: number | null;
+
+  /** Vide (null) : frais fixés au téléphone. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  deliveryFeeGabon?: number | null;
 }

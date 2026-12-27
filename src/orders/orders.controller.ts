@@ -32,7 +32,7 @@ export class OrdersController {
   @Post('quote')
   @HttpCode(200)
   quote(@Body() dto: QuoteOrderDto) {
-    return this.ordersService.quote(dto.items, dto.city);
+    return this.ordersService.quote(dto.items, dto.city, dto.country);
   }
 
   @UseGuards(RateLimitGuard)

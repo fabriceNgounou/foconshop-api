@@ -1,4 +1,5 @@
 // src/address/address.service.ts
+import { normalizeCountry } from '../common/country';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAddressDto } from './dto/create-address.dto';
@@ -15,7 +16,7 @@ export class AddressService {
         phone: dto.phone,
         addressLine: dto.addressLine ?? '',
         city: dto.city ?? '',
-        country: dto.country || 'Cameroun',
+        country: normalizeCountry(dto.country),
       },
     });
   }
