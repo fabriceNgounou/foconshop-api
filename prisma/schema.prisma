@@ -397,6 +397,10 @@ model Order {
   // Jour et heures annoncés au client
   deliveryStart  DateTime?
   deliveryEnd    DateTime?
+  // Ce que le client souhaite, facultatif : jour « 2026-12-29 », moment, message
+  wishedDay      String?
+  wishedTime     String?
+  note           String?
   // Le client veut régler les frais avant l'envoi ; date de réception de l'argent
   prepayDelivery Boolean   @default(false)
   deliveryPaidAt DateTime?

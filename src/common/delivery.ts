@@ -84,3 +84,31 @@ export function deliveryLabel(start: Date, end: Date | null) {
     ? `${day}, entre ${time(start)} et ${time(end)}`
     : `${day} à ${time(start)}`;
 }
+
+/** « 2026-12-29 » */
+export const dayInLibreville = (date: Date) =>
+  new Date(date.getTime() + OFFSET).toISOString().slice(0, 10);
+
+/** Moments que le client peut souhaiter. */
+export const WISHED_TIMES: Record<string, string> = {
+  matin: 'le matin',
+  'apres-midi': 'l’après-midi',
+  soir: 'le soir',
+};
+
+/** « mardi 29 décembre, le matin », ou null si le client n'a rien souhaité. */
+export function wishLabel(order: {
+  wishedDay: string | null;
+  wishedTime: string | null;
+}) {
+  const day =
+    order.wishedDay &&
+    new Intl.DateTimeFormat('fr-FR', {
+      timeZone: 'UTC',
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    }).format(new Date(order.wishedDay));
+  const time = order.wishedTime && WISHED_TIMES[order.wishedTime];
+  return [day, time].filter(Boolean).join(', ') || null;
+}

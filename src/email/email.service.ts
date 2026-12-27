@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
 
-import { deliveryLabel } from '../common/delivery';
+import { deliveryLabel, wishLabel } from '../common/delivery';
 
 interface OrderEmail {
   id: number;
@@ -11,6 +11,9 @@ interface OrderEmail {
   deliveryStart: Date | null;
   deliveryEnd: Date | null;
   prepayDelivery: boolean;
+  wishedDay: string | null;
+  wishedTime: string | null;
+  note: string | null;
   deliveryPaidAt: Date | null;
   discountAmount: number;
   loyaltyPointsUsed: number;
@@ -175,13 +178,26 @@ export class EmailService {
     return `<table style="width:100%;border-collapse:collapse;border-top:1px solid #eee;margin-top:16px">${items}${totals}</table>`;
   }
 
+  /** Jour souhaité et message, seulement si le client les a donnés. */
+  private wishes(order: OrderEmail) {
+    const wish = wishLabel(order);
+    return (
+      (wish
+        ? `<p>Livraison souhaitée : <strong>${esc(wish)}</strong>, à confirmer par téléphone.</p>`
+        : '') +
+      (order.note
+        ? `<p>Message : ${esc(order.note).replace(/\n/g, '<br>')}</p>`
+        : '')
+    );
+  }
+
   sendOrderConfirmation(email: string, order: OrderEmail, invoice: Buffer) {
     return this.send(
       email,
       `Commande #${order.id} reçue`,
       layout(
         `Merci ${esc(order.address.fullName)} !`,
-        `<p>Votre commande #${order.id} est enregistrée. Nous vous appelons au <strong>${esc(order.address.phone)}</strong> pour organiser la livraison. Vous payez à la réception.</p>${this.itemsTable(order, true)}${button(`${this.siteUrl}/suivi?commande=${order.id}`, 'Suivre ma commande')}`,
+        `<p>Votre commande #${order.id} est enregistrée. Nous vous appelons au <strong>${esc(order.address.phone)}</strong> pour organiser la livraison. Vous payez à la réception.</p>${this.wishes(order)}${this.itemsTable(order, true)}${button(`${this.siteUrl}/suivi?commande=${order.id}`, 'Suivre ma commande')}`,
       ),
       {
         from: 'FoconShop <billing@foconshop.com>',
@@ -201,7 +217,7 @@ export class EmailService {
       `Nouvelle commande #${order.id}`,
       layout(
         `Nouvelle commande #${order.id}`,
-        `<p><strong>${esc(fullName)}</strong><br><a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a><br>${place ? esc(place) : 'Adresse à demander au client'}</p>${this.itemsTable(order, isAdmin)}${button(`${this.siteUrl}/${isAdmin ? 'admin' : 'vendeur'}/commandes`, 'Ouvrir la commande')}`,
+        `<p><strong>${esc(fullName)}</strong><br><a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a><br>${place ? esc(place) : 'Adresse à demander au client'}</p>${this.wishes(order)}${this.itemsTable(order, isAdmin)}${button(`${this.siteUrl}/${isAdmin ? 'admin' : 'vendeur'}/commandes`, 'Ouvrir la commande')}`,
       ),
     );
   }

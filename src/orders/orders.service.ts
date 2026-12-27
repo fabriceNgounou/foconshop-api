@@ -24,7 +24,13 @@ import { samePhone } from '../common/phone';
 import { EmailService } from '../email/email.service';
 import { InvoiceService } from '../invoice/invoice.service';
 import { PromotionService } from '../promotion/promotion.service';
-import { deliveryLabel, DeliveryPlan, offerFor } from '../common/delivery';
+import {
+  dayInLibreville,
+  deliveryLabel,
+  DeliveryPlan,
+  offerFor,
+  wishLabel,
+} from '../common/delivery';
 import { findPlace, GREATER_LIBREVILLE, isDistrict } from '../common/gabon';
 import { NotificationService } from '../notifications/notification.service';
 import {
@@ -147,6 +153,8 @@ export class OrdersService {
       deliveryStart: order.deliveryStart,
       deliveryEnd: order.deliveryEnd,
       prepayDelivery: order.prepayDelivery,
+      wishedDay: order.wishedDay,
+      wishedTime: order.wishedTime,
       deliveryPaidAt: order.deliveryPaidAt,
       discountAmount: order.discountAmount + order.loyaltyPointsUsed,
       totalAmount: order.totalAmount,
@@ -374,6 +382,12 @@ export class OrdersService {
       );
     }
 
+    // Le client préfère un autre jour : on n'en annonce aucun avant de l'appeler.
+    const otherDay =
+      !!dto.wishedDay &&
+      !!quote.deliveryStart &&
+      dto.wishedDay !== dayInLibreville(quote.deliveryStart);
+
     const orderId = await this.prisma.$transaction(async (tx) => {
       // Le stock est réservé de façon atomique : deux clients ne peuvent pas
       // acheter le même dernier exemplaire.
@@ -445,9 +459,12 @@ export class OrdersService {
           deliveryType: quote.deliveryType,
           deliveryCity: quote.deliveryCity,
           vendorCity: quote.vendorCity,
-          deliveryStart: quote.deliveryStart,
-          deliveryEnd: quote.deliveryEnd,
+          deliveryStart: otherDay ? null : quote.deliveryStart,
+          deliveryEnd: otherDay ? null : quote.deliveryEnd,
           prepayDelivery: !!dto.prepayDelivery && !!quote.deliveryFee,
+          wishedDay: dto.wishedDay,
+          wishedTime: dto.wishedTime,
+          note: dto.note || null,
           items: {
             create: quote.items.map((item) => ({
               variantId: item.variantId,
@@ -1016,6 +1033,8 @@ export class OrdersService {
       deliveryDay: order.deliveryStart
         ? deliveryLabel(order.deliveryStart, order.deliveryEnd)
         : null,
+      wish: wishLabel(order),
+      note: order.note,
       deliveryPaid: !!order.deliveryPaidAt,
       totalAmount: order.totalAmount,
     });

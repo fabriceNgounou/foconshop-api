@@ -200,6 +200,9 @@ describe('Commande à la livraison', () => {
     ['sans téléphone', { address: { fullName: 'Awa' } }],
     ['avec un faux téléphone', { address: { fullName: 'Awa', phone: '12' } }],
     ['avec un sexe inconnu', { address: { ...address, sex: 'X' } }],
+    ['avec un jour impossible', { wishedDay: '2027-02-31' }],
+    ['avec un moment inconnu', { wishedTime: 'minuit' }],
+    ['avec un message trop long', { note: 'a'.repeat(501) }],
     ['avec un panier vide', { items: [] }],
     ['avec un prix envoyé par le client', { totalAmount: 1 }],
   ])('est refusée %s', async (_, extra) => {
@@ -219,6 +222,37 @@ describe('Commande à la livraison', () => {
       .patch(`/admin/orders/${body.id}`, { city: 'Oyem' })
       .expect(200);
     expect(changed.body.address).toMatchObject({ sex: 'F', city: 'Oyem' });
+  });
+
+  it('garde le jour souhaité et le message, facultatifs', async () => {
+    const without = await guestOrder().expect(201);
+    expect(without.body).toMatchObject({
+      wishedDay: null,
+      wishedTime: null,
+      note: null,
+    });
+    await settle();
+    mails.length = 0;
+    const { body } = await guestOrder(
+      {
+        guestEmail: 'awa@test.local',
+        wishedDay: '2027-01-05',
+        wishedTime: 'matin',
+        note: '  Appelez avant <b>',
+      },
+      ids.vendeurNoir,
+    ).expect(201);
+    expect(body).toMatchObject({
+      wishedDay: '2027-01-05',
+      wishedTime: 'matin',
+      note: 'Appelez avant <b>',
+    });
+    await settle();
+    expect(mails.map((m) => m.to)).toContain('awa@test.local');
+    for (const mail of mails) {
+      expect(mail.html).toContain('mardi 5 janvier, le matin');
+      expect(mail.html).toContain('Appelez avant &lt;b&gt;');
+    }
   });
 
   it('envoie le bon de commande par e-mail', async () => {
@@ -482,6 +516,32 @@ describe('Livraison décidée par le vendeur', () => {
     // Changer le nom seul garde la livraison.
     await as('vendeur').patch(url, { title: 'Sac neuf' }).expect(200);
     expect((await quote('London')).deliveryFee).toBe(1000);
+  });
+
+  it('n’annonce pas un jour quand le client en souhaite un autre', async () => {
+    await setPlan();
+    const { deliveryFee: fee, deliveryStart: start } = await quote('London');
+    const agreedDelivery = { fee, start };
+    const same = await at('London', {
+      agreedDelivery,
+      wishedDay: start.slice(0, 10),
+      wishedTime: 'soir',
+    }).expect(201);
+    expect(same.body.deliveryStart).toBe(start);
+    const other = await at('London', {
+      agreedDelivery,
+      wishedDay: '2099-01-05',
+    }).expect(201);
+    expect(other.body).toMatchObject({
+      deliveryFee: 1000,
+      deliveryStart: null,
+      deliveryEnd: null,
+      wishedDay: '2099-01-05',
+    });
+    const tracked = await as()
+      .post('/orders/track', { orderId: other.body.id, phone: '690112233' })
+      .expect(200);
+    expect(tracked.body.wishedDay).toBe('2099-01-05');
   });
 
   it('garde le jour, les frais et le lieu acceptés par le client', async () => {
