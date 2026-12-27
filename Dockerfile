@@ -17,7 +17,8 @@ RUN npm run build
 FROM node:20-alpine
 WORKDIR /app
 
-RUN apk add --no-cache openssl ca-certificates
+# postgresql17-client : pg_dump pour la sauvegarde, même version que la base
+RUN apk add --no-cache openssl ca-certificates postgresql17-client
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
