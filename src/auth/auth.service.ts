@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InitiateRegisterDto } from './dto/initiate-register.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import * as bcrypt from 'bcrypt';
+import { randomInt } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import { LoginDto } from './dto/login.dto';
 import { LoyaltyService } from '../loyalty/loyalty.service';
@@ -15,6 +16,11 @@ import { EmailService } from '../email/email.service';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyResetOtpDto } from './dto/verify-reset-otp.dto';
+
+/** Nombre d'essais permis pour un même code. */
+export const MAX_OTP_ATTEMPTS = 5;
+/** Nombre de codes de réinitialisation permis par compte sur 24 h. */
+export const MAX_RESET_CODES_PER_DAY = 10;
 
 @Injectable()
 export class AuthService {
@@ -35,7 +41,57 @@ export class AuthService {
   }
 
   private generateOtp(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return randomInt(100000, 1000000).toString();
+  }
+
+  /**
+   * Vérifie un code de réinitialisation. Chaque essai est compté en base AVANT
+   * la comparaison, de façon atomique : des essais simultanés ne peuvent pas
+   * dépasser la limite.
+   */
+  private async checkResetCode(email: string, otpCode: string) {
+    const resetRequest = await this.prisma.passwordReset.findFirst({
+      where: { email, isUsed: false },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!resetRequest) {
+      throw new BadRequestException('Invalid or expired reset code');
+    }
+
+    const attempt = await this.prisma.passwordReset.updateMany({
+      where: {
+        id: resetRequest.id,
+        isUsed: false,
+        attempts: { lt: MAX_OTP_ATTEMPTS },
+      },
+      data: { attempts: { increment: 1 } },
+    });
+
+    if (attempt.count === 0 || resetRequest.otpCode !== otpCode) {
+      throw new BadRequestException('Invalid or expired reset code');
+    }
+
+    if (new Date() > resetRequest.otpExpiry) {
+      await this.prisma.passwordReset.update({
+        where: { id: resetRequest.id },
+        data: { isUsed: true },
+      });
+      throw new BadRequestException('Reset code has expired');
+    }
+
+    return resetRequest;
+  }
+
+  /** Limite le nombre de codes, donc le nombre total d'essais par jour. */
+  private async resetCodeLimitReached(email: string) {
+    const count = await this.prisma.passwordReset.count({
+      where: {
+        email,
+        createdAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+      },
+    });
+    return count >= MAX_RESET_CODES_PER_DAY;
   }
 
   /**
@@ -104,6 +160,17 @@ export class AuthService {
       throw new BadRequestException('OTP has expired');
     }
 
+    // Compter l'essai avant de comparer le code
+    const attempt = await this.prisma.pendingRegistration.updateMany({
+      where: { email: dto.email, attempts: { lt: MAX_OTP_ATTEMPTS } },
+      data: { attempts: { increment: 1 } },
+    });
+    if (attempt.count === 0) {
+      throw new BadRequestException(
+        'Too many attempts, please request a new code',
+      );
+    }
+
     // Vérifier le code OTP
     if (pending.otpCode !== dto.otpCode) {
       throw new BadRequestException('Invalid OTP code');
@@ -164,7 +231,7 @@ export class AuthService {
     // Mettre à jour
     await this.prisma.pendingRegistration.update({
       where: { email },
-      data: { otpCode, otpExpiry },
+      data: { otpCode, otpExpiry, attempts: 0 },
     });
 
     // Renvoyer l'email
@@ -248,6 +315,14 @@ export class AuthService {
       };
     }
 
+    // Limite atteinte : même réponse, mais aucun nouveau code
+    if (await this.resetCodeLimitReached(dto.email)) {
+      return {
+        message: 'If this email exists, a reset code has been sent',
+        email: dto.email,
+      };
+    }
+
     // Générer l'OTP
     const otpCode = this.generateOtp();
     const otpExpiry = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
@@ -286,26 +361,13 @@ export class AuthService {
    * Cette méthode permet de vérifier le code avant de soumettre le nouveau mot de passe
    */
   async verifyResetOtp(dto: VerifyResetOtpDto) {
-    const resetRequest = await this.prisma.passwordReset.findFirst({
-      where: {
-        email: dto.email,
-        otpCode: dto.otpCode,
-        isUsed: false,
-      },
+    const resetRequest = await this.checkResetCode(dto.email, dto.otpCode);
+
+    // Code correct : ne pas pénaliser les fautes de frappe à l'étape suivante
+    await this.prisma.passwordReset.update({
+      where: { id: resetRequest.id },
+      data: { attempts: 0 },
     });
-
-    if (!resetRequest) {
-      throw new BadRequestException('Invalid or expired reset code');
-    }
-
-    // Vérifier si le code a expiré
-    if (new Date() > resetRequest.otpExpiry) {
-      await this.prisma.passwordReset.update({
-        where: { id: resetRequest.id },
-        data: { isUsed: true },
-      });
-      throw new BadRequestException('Reset code has expired');
-    }
 
     return {
       message: 'OTP verified successfully',
@@ -327,40 +389,24 @@ export class AuthService {
     }
 
     // Vérifier le code OTP
-    const resetRequest = await this.prisma.passwordReset.findFirst({
-      where: {
-        email: dto.email,
-        otpCode: dto.otpCode,
-        isUsed: false,
-      },
-    });
-
-    if (!resetRequest) {
-      throw new BadRequestException('Invalid or expired reset code');
-    }
-
-    // Vérifier si le code a expiré
-    if (new Date() > resetRequest.otpExpiry) {
-      await this.prisma.passwordReset.update({
-        where: { id: resetRequest.id },
-        data: { isUsed: true },
-      });
-      throw new BadRequestException('Reset code has expired');
-    }
+    const resetRequest = await this.checkResetCode(dto.email, dto.otpCode);
 
     // Hasher le nouveau mot de passe
     const hashedPassword = await this.hashPassword(dto.newPassword);
+
+    // Consommer le code : il ne peut servir qu'une fois
+    const consumed = await this.prisma.passwordReset.updateMany({
+      where: { id: resetRequest.id, isUsed: false },
+      data: { isUsed: true },
+    });
+    if (consumed.count === 0) {
+      throw new BadRequestException('Invalid or expired reset code');
+    }
 
     // Mettre à jour le mot de passe
     await this.prisma.user.update({
       where: { email: dto.email },
       data: { password: hashedPassword },
-    });
-
-    // Marquer le code comme utilisé
-    await this.prisma.passwordReset.update({
-      where: { id: resetRequest.id },
-      data: { isUsed: true },
     });
 
     // Envoyer un email de confirmation
@@ -406,6 +452,13 @@ export class AuthService {
           'Please wait before requesting a new code',
         );
       }
+    }
+
+    // Limite atteinte : même réponse, mais aucun nouveau code
+    if (await this.resetCodeLimitReached(email)) {
+      return {
+        message: 'If this email exists, a new code has been sent',
+      };
     }
 
     // Invalider tous les codes précédents
