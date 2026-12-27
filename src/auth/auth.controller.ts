@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Get,
+  Patch,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -16,6 +17,7 @@ import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { VerifyResetOtpDto } from './dto/verify-reset-otp.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ProfileDto } from './dto/profile.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RateLimit, RateLimitGuard } from '../common/rate-limit.guard';
 
@@ -55,6 +57,13 @@ export class AuthController {
   @Get('me')
   async me(@Req() req: any) {
     return req.user;
+  }
+
+  /** Quartier, sexe et tranche d'âge, modifiables par le client. */
+  @UseGuards(JwtAuthGuard)
+  @Patch('me')
+  updateMe(@Req() req: { user: { sub: number } }, @Body() dto: ProfileDto) {
+    return this.authService.updateProfile(req.user.sub, dto);
   }
 
   // ========== RÉINITIALISATION MOT DE PASSE ==========

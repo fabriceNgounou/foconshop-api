@@ -49,6 +49,7 @@ export const courierContract = (company: Company): Article[] => [
     text: [
       'Le livreur vérifie le colis quand il le récupère et signale tout de suite un colis abîmé ou incomplet. Il indique ensuite chaque étape au moment où elle a lieu : colis récupéré, en route, livré.',
       'À la remise, il demande au client son code et l’entre dans son espace. Il ne demande jamais ce code avant que le client ait son colis.',
+      'Si le client ne veut plus le produit, le livreur annule la livraison dans son espace et écrit la vraie raison. Une fausse raison peut entraîner la fin du contrat.',
       'Si le client est absent ou refuse le colis, le livreur le signale et rapporte le colis le jour même, ou au plus tard le lendemain si le lieu de retour est fermé.',
     ],
   },
@@ -80,6 +81,7 @@ export const courierContract = (company: Company): Article[] => [
     title: 'Paiement du livreur',
     text: [
       'Le livreur reçoit, pour chaque commande livrée, le montant affiché quand il l’a acceptée. Ses frais (carburant, téléphone, entretien) sont compris dans ce montant.',
+      `Si le client annule après l’acceptation du livreur, ${company.name} vérifie la raison et décide sous 7 jours de payer ou non cette livraison, selon le travail déjà fait. Un refus est expliqué par écrit.`,
       `${company.name} le paie au plus tard 7 jours après la livraison. Le livreur ne se paie pas lui-même sur l’argent encaissé.`,
       'Aucune somme n’est retirée de son paiement sans explication écrite et sans son accord ou une décision de justice.',
     ],

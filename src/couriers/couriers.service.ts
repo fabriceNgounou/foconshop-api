@@ -169,7 +169,15 @@ export class CouriersService {
       }),
       this.prisma.delivery.findMany({
         where: {
-          OR: [{ status: { in: ['PROPOSED', 'REFUSED'] } }, ...UNSETTLED.OR],
+          OR: [
+            { status: { in: ['PROPOSED', 'REFUSED'] } },
+            // Gardées trois mois pour repérer un livreur qui annule trop.
+            {
+              cancelReason: { not: null },
+              closedAt: { gte: new Date(Date.now() - 90 * 86_400_000) },
+            },
+            ...UNSETTLED.OR,
+          ],
         },
         include: {
           order: {

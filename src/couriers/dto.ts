@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   Equals,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsISO8601,
@@ -13,6 +14,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 const trim = ({ value }: { value: unknown }) =>
@@ -159,4 +161,25 @@ export class ProblemDto {
   @Matches(/\S{2,}/, { message: 'Expliquez le problème' })
   @MaxLength(500)
   text: string;
+}
+
+export class CancelDeliveryDto {
+  @Transform(trim)
+  @Matches(/\S{2,}/, { message: 'Écrivez pourquoi le client annule' })
+  @MaxLength(500)
+  reason: string;
+}
+
+export class PayDecisionDto {
+  @IsBoolean()
+  pay: boolean;
+
+  /** Un refus s'explique : le contrat le promet au livreur. */
+  @ValidateIf((dto: PayDecisionDto) => !dto.pay || dto.note !== undefined)
+  @Transform(trim)
+  @Matches(/\S{2,}/, {
+    message: 'Écrivez au livreur pourquoi il n’est pas payé',
+  })
+  @MaxLength(500)
+  note?: string;
 }

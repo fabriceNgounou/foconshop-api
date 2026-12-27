@@ -109,6 +109,10 @@ model User {
   phone     String?  @unique
   password  String
   role      Role     @default(CLIENT)
+  /// Facultatifs : quartier ou ville, « F » ou « H », tranche de 5 ans
+  place     String?
+  sex       String?
+  ageRange  String?
   createdAt DateTime @default(now())
 
   vendor   VendorProfile[]
@@ -141,6 +145,9 @@ model PendingRegistration {
   password  String
   otpCode   String
   otpExpiry DateTime
+  place     String?
+  sex       String?
+  ageRange  String?
   attempts  Int      @default(0) // essais du code, voir MAX_OTP_ATTEMPTS
   createdAt DateTime @default(now())
 
@@ -787,6 +794,12 @@ model Delivery {
   cashDue        Float?
   cashReceivedAt DateTime?
   payPaidAt      DateTime?
+
+  /// Le client n'en veut plus : raison écrite par le livreur
+  cancelReason String?
+  /// Payer quand même ? Vide tant que l'administrateur n'a pas décidé
+  payApproved  Boolean?
+  payNote      String?
 
   @@index([orderId])
   @@index([courierId, status])

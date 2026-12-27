@@ -30,6 +30,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         email: true,
         phone: true,
         role: true,
+        place: true,
+        sex: true,
+        ageRange: true,
         vendor: {
           where: { status: 'APPROVED' },
           orderBy: { id: 'asc' },

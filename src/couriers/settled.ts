@@ -8,13 +8,15 @@ export const TAKEN = [
   'ON_THE_WAY',
 ] as const satisfies DeliveryStatus[];
 
-/** Colis en main, colis à rapporter, argent à remettre ou livreur à payer. */
+/** Colis en main, colis à rapporter, argent à remettre, livreur à payer ou décision à prendre. */
 export const UNSETTLED = {
   OR: [
     { status: { in: [...TAKEN] } },
     { status: 'CANCELLED', pickedUpAt: { not: null }, returnedAt: null },
     { status: 'DELIVERED', cashReceivedAt: null },
     { status: 'DELIVERED', payPaidAt: null },
+    { cancelReason: { not: null }, payApproved: null },
+    { payApproved: true, payPaidAt: null },
   ],
 } satisfies Prisma.DeliveryWhereInput;
 

@@ -16,6 +16,9 @@ const ACCOUNT = {
   email: true,
   phone: true,
   role: true,
+  place: true,
+  sex: true,
+  ageRange: true,
   createdAt: true,
 } satisfies Prisma.UserSelect;
 

@@ -26,7 +26,12 @@ import { courierUpload, deleteUpload } from '../common/uploads';
 import { CourierGuard } from './courier.guard';
 import { CouriersService } from './couriers.service';
 import { DeliveriesService } from './deliveries.service';
-import { ApplyCourierDto, DeliverDto, ProblemDto } from './dto';
+import {
+  ApplyCourierDto,
+  CancelDeliveryDto,
+  DeliverDto,
+  ProblemDto,
+} from './dto';
 
 type CourierRequest = Request & {
   user: { sub: number; role: string; courierId: number };
@@ -168,6 +173,17 @@ export class CouriersController {
     @Body() dto: DeliverDto,
   ) {
     return this.deliveries.deliver(id, req.user.courierId, dto.code);
+  }
+
+  @UseGuards(JwtAuthGuard, CourierGuard)
+  @Post('deliveries/:id/cancel')
+  @HttpCode(200)
+  cancel(
+    @Req() req: CourierRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CancelDeliveryDto,
+  ) {
+    return this.deliveries.cancel(id, req.user.courierId, dto.reason);
   }
 
   @UseGuards(JwtAuthGuard, CourierGuard)
