@@ -360,6 +360,8 @@ model Address {
   addressLine String
   city        String
   country     String
+  /// « F » ou « H », seulement si le client l'a indiqué
+  sex         String?
   createdAt   DateTime @default(now())
   orders      Order[]
 }

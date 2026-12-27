@@ -1,5 +1,11 @@
 // src/orders/dto/create-address.dto.ts
-import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 import { Transform } from 'class-transformer';
 
 const trim = ({ value }: { value: unknown }) =>
@@ -37,6 +43,10 @@ export class CreateGuestAddressDto {
   @IsString()
   @MaxLength(100)
   country?: string;
+
+  @IsOptional()
+  @IsIn(['F', 'H'])
+  sex?: string | null;
 
   /** Quartier de Libreville ou ville de la liste : fixe les frais et le jour. */
   @IsOptional()

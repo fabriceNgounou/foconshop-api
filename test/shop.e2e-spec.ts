@@ -199,11 +199,26 @@ describe('Commande à la livraison', () => {
     ['sans prénom', { address: { phone: '690112233' } }],
     ['sans téléphone', { address: { fullName: 'Awa' } }],
     ['avec un faux téléphone', { address: { fullName: 'Awa', phone: '12' } }],
+    ['avec un sexe inconnu', { address: { ...address, sex: 'X' } }],
     ['avec un panier vide', { items: [] }],
     ['avec un prix envoyé par le client', { totalAmount: 1 }],
   ])('est refusée %s', async (_, extra) => {
     await guestOrder(extra).expect(400);
     expect(await prisma.order.count()).toBe(0);
+  });
+
+  it('garde le sexe facultatif, même quand le lieu est corrigé', async () => {
+    const without = await guestOrder().expect(201);
+    expect(without.body.address.sex).toBeNull();
+    const { body } = await guestOrder(
+      { address: { ...address, sex: 'F' } },
+      ids.vendeurNoir,
+    ).expect(201);
+    expect(body.address.sex).toBe('F');
+    const changed = await as('admin')
+      .patch(`/admin/orders/${body.id}`, { city: 'Oyem' })
+      .expect(200);
+    expect(changed.body.address).toMatchObject({ sex: 'F', city: 'Oyem' });
   });
 
   it('envoie le bon de commande par e-mail', async () => {
