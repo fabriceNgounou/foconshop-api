@@ -282,6 +282,9 @@ model ProductVariant {
   productId Int
 
   name                 String
+  /// Vêtements : « Rouge » et « M ». Vides pour un modèle ordinaire.
+  color                String?
+  size                 String?
   price                Float
   stock                Int
   media                Media[]
@@ -732,17 +735,17 @@ model CourierProfile {
 
   fullName       String
   phone          String
-  birthDate      String // « 1998-04-21 »
-  address        String
-  vehicle        String
+  birthDate      String? // « 1998-04-21 »
+  address        String?
+  vehicle        String?
   plate          String?
-  emergencyName  String
-  emergencyPhone String
+  emergencyName  String?
+  emergencyPhone String?
 
-  idType   String
-  idNumber String
-  idUrl    String
-  photoUrl String
+  idType   String?
+  idNumber String?
+  idUrl    String?
+  photoUrl String?
 
   // Le texte exact signé, jamais recalculé ensuite.
   contract   Json
@@ -753,6 +756,11 @@ model CourierProfile {
   approvedAt DateTime?
   approvedBy String?
   note       String?
+
+  // Informations manquantes demandées par l'administrateur
+  askedAt   DateTime?
+  askedBy   String? // date limite, « 2027-01-15 »
+  askedNote String?
 
   deliveries Delivery[]
   createdAt  DateTime   @default(now())
@@ -774,12 +782,17 @@ model Delivery {
   courierPhone String?
   refusedBy    Int[]   @default([])
 
-  /// Montant gagné par le livreur
-  pay          Float
+  /// Montant convenu avec le livreur ; vide tant qu'il n'est pas fixé
+  pay           Float?
   /// Code que le client donne à la remise du colis
-  code         String
-  codeAttempts Int     @default(0)
-  problem      String?
+  code          String
+  codeAttempts  Int             @default(0)
+  problem       String?
+  /// Code envoyé au client par WhatsApp
+  codeSentAt    DateTime?
+  /// Photo du lieu de remise, visible par l'administrateur seulement
+  placePhotoUrl String?
+  points        DeliveryPoint[]
 
   createdAt   DateTime  @default(now())
   acceptedAt  DateTime?
@@ -805,11 +818,25 @@ model Delivery {
   @@index([courierId, status])
 }
 
+/// Position GPS du livreur, seulement pendant une livraison.
+model DeliveryPoint {
+  id         Int      @id @default(autoincrement())
+  delivery   Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  deliveryId Int
+  step       String // PICKUP, DEPART, ROUTE, ARRIVAL ou CANCEL
+  lat        Float
+  lng        Float
+  accuracy   Float? // en mètres
+  at         DateTime @default(now())
+
+  @@unique([deliveryId, step])
+}
+
 /// Une seule ligne : le lien d'inscription et ce que le contrat dit de FoconShop.
 model CourierSettings {
   id             Int     @id @default(1)
   inviteCode     String?
-  defaultPay     Float?
+  defaultPay     Float? // plus utilisé : le prix se négocie
   companyName    String  @default("FoconShop")
   companyRep     String  @default("")
   companyAddress String  @default("")

@@ -34,6 +34,8 @@ export class ProductVariantService {
       data: {
         productId,
         name: dto.name,
+        color: dto.color || null,
+        size: dto.size || null,
         price: dto.price,
         stock: dto.stock,
         intraCityDeliveryFee: dto.intraCityDeliveryFee ?? 500, // ✅ AJOUT
@@ -87,10 +89,31 @@ export class ProductVariantService {
       throw new ForbiddenException('Ce produit ne vous appartient pas');
     }
 
-    const deleted = await this.prisma.productVariant.delete({
-      where: { id: variantId },
+    const { sibling, deleted } = await this.prisma.$transaction(async (tx) => {
+      // La photo d'une couleur sert à toutes ses tailles : elle ne part qu'avec la dernière.
+      const sibling =
+        variant.color && variant.media.length
+          ? await tx.productVariant.findFirst({
+              where: {
+                productId: variant.productId,
+                color: variant.color,
+                id: { not: variantId },
+              },
+              orderBy: { id: 'asc' },
+            })
+          : null;
+      if (sibling) {
+        await tx.media.updateMany({
+          where: { variantId },
+          data: { variantId: sibling.id },
+        });
+      }
+      const deleted = await tx.productVariant.delete({
+        where: { id: variantId },
+      });
+      return { sibling, deleted };
     });
-    variant.media.forEach(({ url }) => deleteUpload(url));
+    if (!sibling) variant.media.forEach(({ url }) => deleteUpload(url));
     return deleted;
   }
 }

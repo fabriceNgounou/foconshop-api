@@ -20,9 +20,11 @@ import { Roles } from '../auth/roles.decorator';
 import { CouriersService } from './couriers.service';
 import { DeliveriesService } from './deliveries.service';
 import {
+  AskDetailsDto,
   CourierSettingsDto,
   CourierStatusDto,
   PayDecisionDto,
+  PriceDto,
   ProposeDto,
   SettleDto,
 } from './dto';
@@ -77,6 +79,25 @@ export class AdminCouriersController {
   @HttpCode(200)
   decide(@Param('id', ParseIntPipe) id: number, @Body() dto: PayDecisionDto) {
     return this.deliveries.decide(id, dto);
+  }
+
+  /** Le bouton WhatsApp a été touché : le code est chez le client. */
+  @Post('deliveries/:id/code-sent')
+  @HttpCode(200)
+  codeSent(@Param('id', ParseIntPipe) id: number) {
+    return this.deliveries.codeSent(id);
+  }
+
+  @Post(':id/price')
+  @HttpCode(200)
+  price(@Param('id', ParseIntPipe) id: number, @Body() dto: PriceDto) {
+    return this.deliveries.price(id, dto);
+  }
+
+  @Post(':id/ask')
+  @HttpCode(200)
+  ask(@Param('id', ParseIntPipe) id: number, @Body() dto: AskDetailsDto) {
+    return this.couriers.ask(id, dto);
   }
 
   @Get(':id/contract')
