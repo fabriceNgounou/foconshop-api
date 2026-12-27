@@ -14,22 +14,29 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname, join } from 'path';
-import * as fs from 'fs';
+import { deleteUpload, kycUpload } from '../common/uploads';
+import { OrdersService } from '../orders/orders.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { Role } from '@prisma/client';
 import { VendorService } from './vendor.service';
-import { CreateKycDto } from './dto/create-kyc.dto';
 import { UpdateVendorStatusDto } from './dto/update-vendor-status.dto';
 import { CreateVendorDto } from './dto/create-vendor.dto';
+
+/** Efface le fichier reçu quand l'enregistrement est refusé. */
+const discard = (file: Express.Multer.File) => (error: unknown) => {
+  deleteUpload(`/uploads/kyc/${file.filename}`);
+  throw error;
+};
 
 @Controller('vendors')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class VendorController {
-  constructor(private readonly vendorService: VendorService) {}
+  constructor(
+    private readonly vendorService: VendorService,
+    private readonly ordersService: OrdersService,
+  ) {}
 
   /**
    * CLIENT → demander à devenir vendeur
@@ -40,15 +47,6 @@ export class VendorController {
     return this.vendorService.createVendor(req.user.sub, dto);
   }
 
-  /**
-   * VENDOR → ajouter KYC (route sécurisée - ANCIENNE MÉTHODE avec URL)
-   */
-  @Post('me/kyc')
-  @Roles(Role.VENDOR)
-  uploadMyKyc(@Req() req: any, @Body() dto: CreateKycDto) {
-    return this.vendorService.addKycDocument(req.user.vendorId, dto);
-  }
-
   // =========================
   // 🏪 GESTION DES BOUTIQUES
   // =========================
@@ -57,7 +55,7 @@ export class VendorController {
    * ✅ VENDOR → Voir toutes mes boutiques (privé)
    */
   @Get('my-shops')
-  @Roles(Role.VENDOR)
+  @Roles(Role.CLIENT, Role.VENDOR, Role.ADMIN)
   getMyShops(@Req() req: any) {
     return this.vendorService.getMyShops(req.user.sub);
   }
@@ -66,7 +64,7 @@ export class VendorController {
    * ✅ VENDOR → Statistiques de mes boutiques
    */
   @Get('my-shops/stats')
-  @Roles(Role.VENDOR)
+  @Roles(Role.CLIENT, Role.VENDOR, Role.ADMIN)
   getMyShopsStats(@Req() req: any) {
     return this.vendorService.getMyShopsCount(req.user.sub);
   }
@@ -87,51 +85,8 @@ export class VendorController {
    * VENDOR → Upload document KYC avec fichier
    */
   @Post('me/kyc/upload')
-  @Roles(Role.VENDOR)
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: (req, file, cb) => {
-          const uploadDir = process.env.KYC_UPLOAD_DIR || join(process.cwd(), 'uploads', 'kyc');
-          if (!fs.existsSync(uploadDir)) {
-            fs.mkdirSync(uploadDir, { recursive: true });
-          }
-          cb(null, uploadDir);
-        },
-        filename: (_, file, cb) => {
-          const uniqueName =
-            'kyc-' +
-            Date.now() +
-            '-' +
-            Math.round(Math.random() * 1e9) +
-            extname(file.originalname);
-          cb(null, uniqueName);
-        },
-      }),
-      limits: {
-        fileSize: 5 * 1024 * 1024, // Max 5 Mo
-      },
-      fileFilter: (_, file, cb) => {
-        const allowedMimeTypes = [
-          'image/jpeg',
-          'image/png',
-          'image/jpg',
-          'application/pdf',
-        ];
-        
-        if (allowedMimeTypes.includes(file.mimetype)) {
-          cb(null, true);
-        } else {
-          cb(
-            new BadRequestException(
-              'Type de fichier non supporté. Formats acceptés: JPEG, PNG, PDF'
-            ),
-            false
-          );
-        }
-      },
-    })
-  )
+  @Roles(Role.CLIENT, Role.VENDOR, Role.ADMIN)
+  @UseInterceptors(FileInterceptor('file', kycUpload))
   async uploadKycDocumentWithFile(
     @UploadedFile() file: Express.Multer.File,
     @Body('type') type: string,
@@ -156,67 +111,25 @@ export class VendorController {
 
     if (!validTypes.includes(type)) {
       throw new BadRequestException(
-        `Type invalide. Types acceptés: ${validTypes.join(', ')}`
+        `Type invalide. Types acceptés: ${validTypes.join(', ')}`,
       );
     }
 
-    return this.vendorService.addKycDocumentWithFile(
-      req.user.vendorId,
-      `/uploads/kyc/${file.filename}`,
-      type,
-      file.size
-    );
+    return this.vendorService
+      .addKycDocumentWithFile(
+        req.user.sub,
+        `/uploads/kyc/${file.filename}`,
+        type,
+      )
+      .catch(discard(file));
   }
 
   /**
    * VENDOR → Mettre à jour un document KYC
    */
   @Patch('me/kyc/:kycDocId')
-  @Roles(Role.VENDOR)
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: (req, file, cb) => {
-          const uploadDir = process.env.KYC_UPLOAD_DIR || join(process.cwd(), 'uploads', 'kyc');
-          if (!fs.existsSync(uploadDir)) {
-            fs.mkdirSync(uploadDir, { recursive: true });
-          }
-          cb(null, uploadDir);
-        },
-        filename: (_, file, cb) => {
-          const uniqueName =
-            'kyc-' +
-            Date.now() +
-            '-' +
-            Math.round(Math.random() * 1e9) +
-            extname(file.originalname);
-          cb(null, uniqueName);
-        },
-      }),
-      limits: {
-        fileSize: 5 * 1024 * 1024,
-      },
-      fileFilter: (_, file, cb) => {
-        const allowedMimeTypes = [
-          'image/jpeg',
-          'image/png',
-          'image/jpg',
-          'application/pdf',
-        ];
-        
-        if (allowedMimeTypes.includes(file.mimetype)) {
-          cb(null, true);
-        } else {
-          cb(
-            new BadRequestException(
-              'Type de fichier non supporté. Formats acceptés: JPEG, PNG, PDF'
-            ),
-            false
-          );
-        }
-      },
-    })
-  )
+  @Roles(Role.CLIENT, Role.VENDOR, Role.ADMIN)
+  @UseInterceptors(FileInterceptor('file', kycUpload))
   async updateKycDocument(
     @Param('kycDocId') kycDocId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -226,29 +139,26 @@ export class VendorController {
       throw new BadRequestException('Fichier requis');
     }
 
-    return this.vendorService.updateKycDocument(
-      Number(kycDocId),
-      req.user.vendorId,
-      `/uploads/kyc/${file.filename}`,
-      file.size
-    );
+    return this.vendorService
+      .updateKycDocument(
+        Number(kycDocId),
+        req.user.sub,
+        `/uploads/kyc/${file.filename}`,
+      )
+      .catch(discard(file));
   }
 
   /**
    * VENDOR → Supprimer un document KYC
    */
   @Delete('me/kyc/:kycDocId')
-  @Roles(Role.VENDOR)
+  @Roles(Role.CLIENT, Role.VENDOR, Role.ADMIN)
   async deleteKycDocument(
     @Param('kycDocId') kycDocId: string,
     @Req() req: any,
   ) {
-    return this.vendorService.deleteKycDocument(
-      Number(kycDocId),
-      req.user.vendorId
-    );
+    return this.vendorService.deleteKycDocument(Number(kycDocId), req.user.sub);
   }
-
 
   /**
    * ADMIN → valider / rejeter vendeur
@@ -276,7 +186,9 @@ export class VendorController {
    */
   @Get('orders')
   getMyOrders(@Req() req: any) {
-    return this.vendorService.findOrdersForVendor(req.user.sub);
+    return req.user.vendorId
+      ? this.ordersService.findOrdersForVendor(req.user.vendorId)
+      : [];
   }
 
   /**

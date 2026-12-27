@@ -1,102 +1,61 @@
-// src/cart/cart-reminder.service.ts
-
-import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { EmailService } from '../email/email.service';
 import { NotificationService } from '../notifications/notification.service';
+import { PrismaService } from '../prisma/prisma.service';
 
+const HOUR = 60 * 60 * 1000;
+
+/** Rappelle un panier oublié depuis 3 heures, une seule fois par panier rempli. */
 @Injectable()
 export class CartReminderService {
+  private readonly logger = new Logger(CartReminderService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailService: EmailService,
     private readonly notificationService: NotificationService,
   ) {}
 
-  /* -------------------------------------------------------------------------- */
-  /*                🔍 TROUVER LES PANIERS ABANDONNÉS                           */
-  /* -------------------------------------------------------------------------- */
-  async findAbandonedCarts() {
-    const ONE_HOUR = 60 * 60 * 1000;
-    const threshold = new Date(Date.now() - ONE_HOUR);
-
-    return this.prisma.cart.findMany({
+  @Cron('0 8-20 * * *', { timeZone: 'Africa/Douala' })
+  async remindAbandonedCarts(now = Date.now()) {
+    const carts = await this.prisma.cart.findMany({
       where: {
-        updatedAt: { lt: threshold },
-        items: { some: {} }, // panier non vide
+        items: {
+          // Ni un panier en cours, ni un vieux panier d'il y a des semaines.
+          some: { createdAt: { gt: new Date(now - 48 * HOUR) } },
+          none: { createdAt: { gt: new Date(now - 3 * HOUR) } },
+        },
       },
       include: {
-        user: true,
-        items: true,
+        user: { select: { id: true, email: true } },
+        items: { include: { productVariant: { include: { product: true } } } },
       },
     });
-  }
-
-  /* -------------------------------------------------------------------------- */
-  /*                🚀 TRAITER UN PANIER (ENVOI RAPPEL)                         */
-  /* -------------------------------------------------------------------------- */
-  async processCartReminder(cart: any) {
-    try {
-      // 1️⃣ Vérifier utilisateur
-      if (!cart.user || !cart.user.email) {
-        console.log(`❌ Pas d'email pour le panier ${cart.id}`);
-        return;
-      }
-
-      // 2️⃣ Vérifier si déjà envoyé
-      const existing = await this.prisma.cartReminder.findFirst({
-        where: { cartId: cart.id },
-      });
-
-      if (existing) {
-        console.log(`⏩ Rappel déjà envoyé pour cart ${cart.id}`);
-        return;
-      }
-
-      // 3️⃣ Formatter les items
-      const formattedItems = cart.items.map((item: any) => ({
-        name: item.name,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-      }));
-
-      // 4️⃣ Envoyer email
-      await this.emailService.sendCartReminderEmail(
-        cart.user.email,
-        formattedItems,
-      );
-
-      // 5️⃣ Notification interne
-      try {
-        await this.notificationService.notifyCartReminder(cart);
-      } catch (err) {
-        console.error('Notification error:', err);
-      }
-
-      // 6️⃣ Sauvegarder trace (anti-spam)
-      await this.prisma.cartReminder.create({
-        data: {
-          cartId: cart.id,
-          type: 'FIRST',
-        },
-      });
-
-      console.log(`✅ Rappel envoyé pour cart ${cart.id}`);
-    } catch (error) {
-      console.error('❌ Erreur processCartReminder:', error);
-    }
-  }
-
-  /* -------------------------------------------------------------------------- */
-  /*                🔄 TRAITER TOUS LES PANIERS                                 */
-  /* -------------------------------------------------------------------------- */
-  async handleAbandonedCarts() {
-    const carts = await this.findAbandonedCarts();
-
-    console.log(`🛒 ${carts.length} panier(s) abandonné(s) trouvé(s)`);
 
     for (const cart of carts) {
-      await this.processCartReminder(cart);
+      const lastAdded = Math.max(...cart.items.map((i) => +i.createdAt));
+      const already = await this.prisma.cartReminder.findFirst({
+        where: { cartId: cart.id, sentAt: { gt: new Date(lastAdded) } },
+      });
+      if (already) continue;
+      // Noté avant l'envoi : une panne ne doit pas faire partir deux rappels.
+      await this.prisma.cartReminder.create({
+        data: { cartId: cart.id, type: 'FIRST' },
+      });
+      try {
+        await this.notificationService.notifyCartReminder(cart.user.id);
+        await this.emailService.sendCartReminderEmail(
+          cart.user.email,
+          cart.items.map((i) => ({
+            name: `${i.productVariant.product.title} (${i.productVariant.name})`,
+            quantity: i.quantity,
+            unitPrice: i.unitPrice,
+          })),
+        );
+      } catch (error) {
+        this.logger.error(`Rappel du panier ${cart.id} en échec`, error);
+      }
     }
   }
 }

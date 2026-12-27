@@ -1,11 +1,14 @@
 import { Module } from '@nestjs/common';
-import { CartService } from './cart.service';
+import { EmailModule } from '../email/email.module';
+import { NotificationModule } from '../notifications/notification.module';
+import { PromotionModule } from '../promotion/promotion.module';
+import { CartReminderService } from './cart-reminder.service';
 import { CartController } from './cart.controller';
-import { PromotionModule } from 'src/promotion/promotion.module';
+import { CartService } from './cart.service';
 
 @Module({
-  imports: [PromotionModule],
+  imports: [PromotionModule, EmailModule, NotificationModule],
   controllers: [CartController],
-  providers: [CartService,],
+  providers: [CartService, CartReminderService],
 })
 export class CartModule {}

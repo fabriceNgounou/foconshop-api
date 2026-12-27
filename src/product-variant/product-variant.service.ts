@@ -5,6 +5,8 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateProductVariantDto } from './dto/create-product-variant.dto';
+import { canManage, ShopAccess } from '../common/shop-access';
+import { deleteUpload } from '../common/uploads';
 import { UpdateProductVariantDto } from './dto/update-product-variant.dto';
 
 @Injectable()
@@ -13,7 +15,7 @@ export class ProductVariantService {
 
   async create(
     productId: number,
-    vendorId: number,
+    access: ShopAccess,
     dto: CreateProductVariantDto,
   ) {
     const product = await this.prisma.product.findUnique({
@@ -21,11 +23,11 @@ export class ProductVariantService {
     });
 
     if (!product) {
-      throw new NotFoundException('Product not found');
+      throw new NotFoundException('Produit introuvable');
     }
 
-    if (product.vendorId !== vendorId) {
-      throw new ForbiddenException('Not your product');
+    if (!canManage(access, product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
     }
 
     return this.prisma.productVariant.create({
@@ -34,8 +36,8 @@ export class ProductVariantService {
         name: dto.name,
         price: dto.price,
         stock: dto.stock,
-        intraCityDeliveryFee: dto.intraCityDeliveryFee ?? 500,   // ✅ AJOUT
-        interCityDeliveryFee: dto.interCityDeliveryFee ?? 1500,  // ✅ AJOUT
+        intraCityDeliveryFee: dto.intraCityDeliveryFee ?? 500, // ✅ AJOUT
+        interCityDeliveryFee: dto.interCityDeliveryFee ?? 1500, // ✅ AJOUT
       },
     });
   }
@@ -49,7 +51,7 @@ export class ProductVariantService {
 
   async update(
     variantId: number,
-    vendorId: number,
+    access: ShopAccess,
     dto: UpdateProductVariantDto,
   ) {
     const variant = await this.prisma.productVariant.findUnique({
@@ -58,11 +60,11 @@ export class ProductVariantService {
     });
 
     if (!variant) {
-      throw new NotFoundException('Variant not found');
+      throw new NotFoundException('Modèle introuvable');
     }
 
-    if (variant.product.vendorId !== vendorId) {
-      throw new ForbiddenException('Not your product');
+    if (!canManage(access, variant.product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
     }
 
     return this.prisma.productVariant.update({
@@ -71,22 +73,24 @@ export class ProductVariantService {
     });
   }
 
-  async remove(variantId: number, vendorId: number) {
+  async remove(variantId: number, access: ShopAccess) {
     const variant = await this.prisma.productVariant.findUnique({
       where: { id: variantId },
-      include: { product: true },
+      include: { product: true, media: true },
     });
 
     if (!variant) {
-      throw new NotFoundException('Variant not found');
+      throw new NotFoundException('Modèle introuvable');
     }
 
-    if (variant.product.vendorId !== vendorId) {
-      throw new ForbiddenException('Not your product');
+    if (!canManage(access, variant.product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
     }
 
-    return this.prisma.productVariant.delete({
+    const deleted = await this.prisma.productVariant.delete({
       where: { id: variantId },
     });
+    variant.media.forEach(({ url }) => deleteUpload(url));
+    return deleted;
   }
 }

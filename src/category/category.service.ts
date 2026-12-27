@@ -3,7 +3,11 @@
 // Conserve l'ancienne API + ajoute les nouvelles fonctionnalités
 // ========================================
 
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
@@ -65,7 +69,7 @@ export class CategoryService {
 
       if (level > this.MAX_LEVEL) {
         throw new BadRequestException(
-          `Maximum category depth is ${this.MAX_LEVEL} levels`
+          `Maximum category depth is ${this.MAX_LEVEL} levels`,
         );
       }
     }
@@ -80,7 +84,7 @@ export class CategoryService {
 
     if (existing) {
       throw new BadRequestException(
-        `A category with slug "${slug}" already exists`
+        `A category with slug "${slug}" already exists`,
       );
     }
 
@@ -129,7 +133,7 @@ export class CategoryService {
         const maxChildDepth = await this.getMaxChildDepth(id);
         if (level + maxChildDepth > this.MAX_LEVEL) {
           throw new BadRequestException(
-            `Moving this category would exceed maximum depth of ${this.MAX_LEVEL} levels`
+            `Moving this category would exceed maximum depth of ${this.MAX_LEVEL} levels`,
           );
         }
       } else {
@@ -154,44 +158,11 @@ export class CategoryService {
     return updated;
   }
 
-  /**
-   * ✅ COMPATIBLE : remove() inchangé
-   */
+  /** Supprime aussi les sous-catégories. Les produits restent, sans catégorie. */
   async remove(id: number) {
-    const category = await this.prisma.category.findUnique({
-      where: { id },
-      include: {
-        children: true,
-        products: true,
-        vendors: true,
-      },
-    });
-
-    if (!category) {
-      throw new NotFoundException('Category not found');
-    }
-
-    if (category.children && category.children.length > 0) {
-      throw new BadRequestException(
-        `Cannot delete category with ${category.children.length} subcategories`
-      );
-    }
-
-    if (category.products.length > 0) {
-      throw new BadRequestException(
-        `Cannot delete category with ${category.products.length} products`
-      );
-    }
-
-    if (category.vendors.length > 0) {
-      throw new BadRequestException(
-        `Cannot delete category with ${category.vendors.length} vendors`
-      );
-    }
-
-    return this.prisma.category.delete({
-      where: { id },
-    });
+    const category = await this.prisma.category.findUnique({ where: { id } });
+    if (!category) throw new NotFoundException('Catégorie introuvable');
+    return this.prisma.category.delete({ where: { id } });
   }
 
   /* -------------------------------------------------------------------------- */
@@ -241,13 +212,10 @@ export class CategoryService {
           },
         },
       },
-      orderBy: [
-        { level: 'asc' },
-        { name: 'asc' },
-      ],
+      orderBy: [{ level: 'asc' }, { name: 'asc' }],
     });
 
-    return categories.map(cat => ({
+    return categories.map((cat) => ({
       ...cat,
       breadcrumb: this.getBreadcrumb(cat),
     }));
@@ -309,7 +277,7 @@ export class CategoryService {
     if (children.length === 0) return 0;
 
     const depths = await Promise.all(
-      children.map(child => this.getMaxChildDepth(child.id))
+      children.map((child) => this.getMaxChildDepth(child.id)),
     );
 
     return 1 + Math.max(...depths);
@@ -317,7 +285,7 @@ export class CategoryService {
 
   private async updateChildrenLevels(
     categoryId: number,
-    parentLevel: number
+    parentLevel: number,
   ): Promise<void> {
     const children = await this.prisma.category.findMany({
       where: { parentId: categoryId },

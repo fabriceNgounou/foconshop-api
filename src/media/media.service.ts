@@ -1,13 +1,14 @@
 // src/media/media.service.ts
 import {
   Injectable,
+  BadRequestException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MediaType } from '@prisma/client';
-import { join } from 'path';
-import * as fs from 'fs';
+import { canManage, ShopAccess } from '../common/shop-access';
+import { deleteUpload, MAX_IMAGE_SIZE } from '../common/uploads';
 
 @Injectable()
 export class MediaService {
@@ -19,7 +20,7 @@ export class MediaService {
 
   async addProductMedia(
     productId: number,
-    vendorId: number,
+    access: ShopAccess,
     url: string,
     type: MediaType,
     fileSize: number,
@@ -29,15 +30,17 @@ export class MediaService {
     });
 
     if (!product) throw new NotFoundException('Produit introuvable');
-    if (product.vendorId !== vendorId)
+    if (!canManage(access, product.vendorId))
       throw new ForbiddenException('Accès refusé');
 
     const mediaCount = await this.prisma.media.count({
-      where: { productId },
+      where: { productId, variantId: null },
     });
 
-    if (mediaCount >= 6) {
-      throw new ForbiddenException('Max 6 médias par produit');
+    if (mediaCount >= 10) {
+      throw new BadRequestException(
+        '10 photos ou vidéos au maximum par produit',
+      );
     }
 
     this.validateFile(type, fileSize);
@@ -49,7 +52,7 @@ export class MediaService {
 
   async updateProductMedia(
     mediaId: number,
-    vendorId: number,
+    access: ShopAccess,
     newUrl: string,
     newType: MediaType,
     fileSize: number,
@@ -60,31 +63,31 @@ export class MediaService {
     });
 
     if (!media) throw new NotFoundException('Média introuvable');
-    if (media.product.vendorId !== vendorId)
+    if (!canManage(access, media.product.vendorId))
       throw new ForbiddenException('Accès refusé');
 
-    this.deleteFile(media.url);
     this.validateFile(newType, fileSize);
 
-    return this.prisma.media.update({
+    const updated = await this.prisma.media.update({
       where: { id: mediaId },
       data: { url: newUrl, type: newType },
     });
+    deleteUpload(media.url);
+    return updated;
   }
 
-  async deleteProductMedia(mediaId: number, vendorId: number) {
+  async deleteProductMedia(mediaId: number, access: ShopAccess) {
     const media = await this.prisma.media.findUnique({
       where: { id: mediaId },
       include: { product: true },
     });
 
     if (!media) throw new NotFoundException('Média introuvable');
-    if (media.product.vendorId !== vendorId)
+    if (!canManage(access, media.product.vendorId))
       throw new ForbiddenException('Accès refusé');
 
-    this.deleteFile(media.url);
-
     await this.prisma.media.delete({ where: { id: mediaId } });
+    deleteUpload(media.url);
 
     return { message: 'Média supprimé' };
   }
@@ -102,7 +105,7 @@ export class MediaService {
 
   async addVariantMedia(
     variantId: number,
-    vendorId: number,
+    access: ShopAccess,
     url: string,
     type: MediaType,
     fileSize: number,
@@ -114,7 +117,7 @@ export class MediaService {
 
     if (!variant) throw new NotFoundException('Variant introuvable');
 
-    if (variant.product.vendorId !== vendorId)
+    if (!canManage(access, variant.product.vendorId))
       throw new ForbiddenException('Accès refusé');
 
     this.validateFile(type, fileSize);
@@ -131,7 +134,7 @@ export class MediaService {
 
   async updateVariantMedia(
     mediaId: number,
-    vendorId: number,
+    access: ShopAccess,
     newUrl: string,
     newType: MediaType,
     fileSize: number,
@@ -148,22 +151,23 @@ export class MediaService {
     if (!media || !media.variant)
       throw new NotFoundException('Média variant introuvable');
 
-    if (media.variant.product.vendorId !== vendorId)
+    if (!canManage(access, media.variant.product.vendorId))
       throw new ForbiddenException('Accès refusé');
 
-    this.deleteFile(media.url);
     this.validateFile(newType, fileSize);
 
-    return this.prisma.media.update({
+    const updated = await this.prisma.media.update({
       where: { id: mediaId },
       data: {
         url: newUrl,
         type: newType,
       },
     });
+    deleteUpload(media.url);
+    return updated;
   }
 
-  async deleteVariantMedia(mediaId: number, vendorId: number) {
+  async deleteVariantMedia(mediaId: number, access: ShopAccess) {
     const media = await this.prisma.media.findUnique({
       where: { id: mediaId },
       include: {
@@ -176,12 +180,11 @@ export class MediaService {
     if (!media || !media.variant)
       throw new NotFoundException('Média variant introuvable');
 
-    if (media.variant.product.vendorId !== vendorId)
+    if (!canManage(access, media.variant.product.vendorId))
       throw new ForbiddenException('Accès refusé');
 
-    this.deleteFile(media.url);
-
     await this.prisma.media.delete({ where: { id: mediaId } });
+    deleteUpload(media.url);
 
     return { message: 'Média variant supprimé' };
   }
@@ -198,19 +201,8 @@ export class MediaService {
   /* -------------------------------------------------------------------------- */
 
   private validateFile(type: MediaType, size: number) {
-    if (type === MediaType.IMAGE && size > 1 * 1024 * 1024) {
-      throw new ForbiddenException('Image > 1Mo interdite');
-    }
-
-    if (type === MediaType.VIDEO && size > 4 * 1024 * 1024) {
-      throw new ForbiddenException('Vidéo > 4Mo interdite');
-    }
-  }
-
-  private deleteFile(path: string) {
-    const filePath = join(process.cwd(), path);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    if (type === MediaType.IMAGE && size > MAX_IMAGE_SIZE) {
+      throw new BadRequestException('Photo trop lourde (5 Mo maximum)');
     }
   }
 }

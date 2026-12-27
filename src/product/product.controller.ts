@@ -6,6 +6,8 @@ import {
   Patch,
   Delete,
   Param,
+  ParseBoolPipe,
+  ParseIntPipe,
   Body,
   Req,
   UseGuards,
@@ -16,6 +18,7 @@ import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { shopAccess } from '../common/shop-access';
 import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
 
 @Controller('products')
@@ -42,8 +45,8 @@ export class ProductController {
      🔓 PUBLIC – PRODUCT DETAIL (ID)
      =========================== */
   @Get(':id')
-  async findOnePublic(@Param('id') id: string) {
-    return this.productService.findOnePublic(Number(id));
+  async findOnePublic(@Param('id', ParseIntPipe) id: number) {
+    return this.productService.findOnePublic(id);
   }
 
   /* ===========================
@@ -51,14 +54,8 @@ export class ProductController {
      =========================== */
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Post()
-  async create(
-    @Body() dto: CreateProductDto,
-    @Req() req: any,
-  ) {
-    return this.productService.create(
-      req.user.vendorId,
-      dto,
-    );
+  async create(@Body() dto: CreateProductDto, @Req() req: any) {
+    return this.productService.createFor(req.user, dto);
   }
 
   /* ===========================
@@ -76,15 +73,11 @@ export class ProductController {
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Patch(':id')
   async update(
-    @Param('id') id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateProductDto,
     @Req() req: any,
   ) {
-    return this.productService.update(
-      Number(id),
-      req.user.vendorId,
-      dto,
-    );
+    return this.productService.update(id, shopAccess(req.user), dto);
   }
 
   /* ===========================
@@ -92,23 +85,21 @@ export class ProductController {
      =========================== */
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Delete(':id')
-  async remove(
-    @Param('id') id: string,
-    @Req() req: any,
-  ) {
-    return this.productService.remove(
-      Number(id),
-      req.user.vendorId,
-    );
+  async remove(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    return this.productService.remove(id, shopAccess(req.user));
   }
 
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Patch(':id/status')
   async changeStatus(
-    @Param('id') id: string,
-    @Body('isActive') isActive: boolean,
+    @Param('id', ParseIntPipe) id: number,
+    @Body('isActive', ParseBoolPipe) isActive: boolean,
     @Req() req: any,
   ) {
-    return this.productService.toggleActiveStatus(Number(id), req.user.vendorId, isActive);
+    return this.productService.toggleActiveStatus(
+      id,
+      shopAccess(req.user),
+      isActive,
+    );
   }
 }

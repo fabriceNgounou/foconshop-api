@@ -19,10 +19,10 @@ export class UpdateProductVariantDto {
   @IsOptional()
   @IsInt()
   @Min(0)
-  intraCityDeliveryFee: number;
+  intraCityDeliveryFee?: number;
 
   @IsOptional()
   @IsInt()
   @Min(0)
-  interCityDeliveryFee: number;
+  interCityDeliveryFee?: number;
 }

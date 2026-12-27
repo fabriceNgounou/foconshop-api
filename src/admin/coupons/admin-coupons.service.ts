@@ -71,28 +71,28 @@ export class AdminCouponsService {
 
     if (existingCoupon) {
       throw new ConflictException(
-        `Un coupon avec le code "${dto.code}" existe déjà`
+        `Un coupon avec le code "${dto.code}" existe déjà`,
       );
     }
 
     // Validation : si PERCENTAGE, value doit être entre 0 et 100
     if (dto.type === 'PERCENTAGE' && (dto.value < 0 || dto.value > 100)) {
       throw new BadRequestException(
-        'Pour un coupon PERCENTAGE, la valeur doit être entre 0 et 100'
+        'Pour un coupon PERCENTAGE, la valeur doit être entre 0 et 100',
       );
     }
 
     // Validation : si FIXED, value doit être positive
     if (dto.type === 'FIXED' && dto.value < 0) {
       throw new BadRequestException(
-        'Pour un coupon FIXED, la valeur doit être positive'
+        'Pour un coupon FIXED, la valeur doit être positive',
       );
     }
 
     // Validation : expiresAt doit être dans le futur
     if (dto.expiresAt && new Date(dto.expiresAt) <= new Date()) {
       throw new BadRequestException(
-        'La date d\'expiration doit être dans le futur'
+        "La date d'expiration doit être dans le futur",
       );
     }
 
@@ -129,7 +129,7 @@ export class AdminCouponsService {
 
       if (existingCoupon) {
         throw new ConflictException(
-          `Un autre coupon avec le code "${dto.code}" existe déjà`
+          `Un autre coupon avec le code "${dto.code}" existe déjà`,
         );
       }
     }
@@ -138,7 +138,7 @@ export class AdminCouponsService {
     if (dto.type === 'PERCENTAGE' && dto.value !== undefined) {
       if (dto.value < 0 || dto.value > 100) {
         throw new BadRequestException(
-          'Pour un coupon PERCENTAGE, la valeur doit être entre 0 et 100'
+          'Pour un coupon PERCENTAGE, la valeur doit être entre 0 et 100',
         );
       }
     }
@@ -147,7 +147,7 @@ export class AdminCouponsService {
     if (dto.type === 'FIXED' && dto.value !== undefined) {
       if (dto.value < 0) {
         throw new BadRequestException(
-          'Pour un coupon FIXED, la valeur doit être positive'
+          'Pour un coupon FIXED, la valeur doit être positive',
         );
       }
     }
@@ -155,7 +155,7 @@ export class AdminCouponsService {
     // Validation : expiresAt dans le futur
     if (dto.expiresAt && new Date(dto.expiresAt) <= new Date()) {
       throw new BadRequestException(
-        'La date d\'expiration doit être dans le futur'
+        "La date d'expiration doit être dans le futur",
       );
     }
 
@@ -181,18 +181,7 @@ export class AdminCouponsService {
     // Vérifier que le coupon existe
     await this.getCouponById(id);
 
-    // Vérifier s'il a été utilisé
-    const usageCount = await this.prisma.couponUsage.count({
-      where: { couponId: id },
-    });
-
-    if (usageCount > 0) {
-      throw new BadRequestException(
-        `Impossible de supprimer un coupon qui a déjà été utilisé ${usageCount} fois. ` +
-        `Vous pouvez le désactiver en mettant isActive = false.`
-      );
-    }
-
+    // Les commandes déjà passées gardent le code et le montant de la remise.
     await this.prisma.coupon.delete({
       where: { id },
     });
@@ -245,7 +234,7 @@ export class AdminCouponsService {
     // Calcul du CA perdu (total des réductions)
     const totalDiscount = usages.reduce(
       (sum, usage) => sum + (usage.discountAmount || 0),
-      0
+      0,
     );
 
     // Nombre d'utilisations
@@ -261,7 +250,7 @@ export class AdminCouponsService {
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
     const recentUsages = usages.filter(
-      (u) => new Date(u.usedAt) >= sevenDaysAgo
+      (u) => new Date(u.usedAt) >= sevenDaysAgo,
     );
 
     return {
@@ -272,7 +261,9 @@ export class AdminCouponsService {
       usageRate: usageRate ? `${usageRate.toFixed(2)}%` : 'Illimité',
       totalDiscountGiven: totalDiscount,
       recentUsagesLast7Days: recentUsages.length,
-      isExpired: coupon.expiresAt ? new Date(coupon.expiresAt) < new Date() : false,
+      isExpired: coupon.expiresAt
+        ? new Date(coupon.expiresAt) < new Date()
+        : false,
       isActive: coupon.isActive,
     };
   }

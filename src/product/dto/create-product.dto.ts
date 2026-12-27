@@ -10,5 +10,5 @@ export class CreateProductDto {
   description?: string;
 
   @IsInt()
-  categoryId: number; 
+  categoryId: number;
 }

@@ -1,6 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CouponType } from '@prisma/client';
+import { canManage, ShopAccess } from '../common/shop-access';
 import { CreatePromotionDto } from './dto/create-promotion.dto';
 import { UpdatePromotionDto } from './dto/update-promotion.dto';
 
@@ -18,6 +24,8 @@ export class PromotionService {
         startAt: { lte: now },
         endAt: { gte: now },
       },
+      // Même règle que le site : pourcentage d'abord, puis la plus forte.
+      orderBy: [{ type: 'desc' }, { value: 'desc' }],
     });
   }
 
@@ -50,38 +58,59 @@ export class PromotionService {
     return promo;
   }
 
-  async create(dto: CreatePromotionDto) {
+  private async checkProduct(
+    { productId, type, value, startAt, endAt }: CreatePromotionDto,
+    access: ShopAccess,
+  ) {
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+    });
+    if (!product) throw new NotFoundException('Produit introuvable');
+    if (!canManage(access, product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
+    }
+    if (value <= 0 || (type === CouponType.PERCENTAGE && value > 95)) {
+      throw new BadRequestException('Valeur de promotion invalide');
+    }
+    if (new Date(endAt) <= new Date(startAt)) {
+      throw new BadRequestException('La fin doit être après le début');
+    }
+    return {
+      productId,
+      type,
+      value,
+      startAt: new Date(startAt),
+      endAt: new Date(endAt),
+    };
+  }
+
+  private async findOwned(id: number, access: ShopAccess) {
+    const promo = await this.prisma.promotion.findUnique({
+      where: { id },
+      include: { product: { select: { vendorId: true } } },
+    });
+    if (!promo) throw new NotFoundException(`Promotion ${id} introuvable`);
+    if (!canManage(access, promo.product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
+    }
+  }
+
+  async create(dto: CreatePromotionDto, access: ShopAccess) {
     return this.prisma.promotion.create({
-      data: {
-        productId: dto.productId,
-        type: dto.type,
-        value: dto.value,
-        startAt: new Date(dto.startAt),
-        endAt: new Date(dto.endAt),
-      },
+      data: await this.checkProduct(dto, access),
     });
   }
 
-  async update(id: number, dto: UpdatePromotionDto) {
-    const existing = await this.prisma.promotion.findUnique({ where: { id } });
-    if (!existing) throw new NotFoundException(`Promotion ${id} introuvable`);
-
+  async update(id: number, dto: UpdatePromotionDto, access: ShopAccess) {
+    await this.findOwned(id, access);
     return this.prisma.promotion.update({
       where: { id },
-      data: {
-        productId: dto.productId,
-        type: dto.type,
-        value: dto.value,
-        startAt: new Date(dto.startAt),
-        endAt: new Date(dto.endAt),
-      },
+      data: await this.checkProduct(dto, access),
     });
   }
 
-  async remove(id: number) {
-    const existing = await this.prisma.promotion.findUnique({ where: { id } });
-    if (!existing) throw new NotFoundException(`Promotion ${id} introuvable`);
-
+  async remove(id: number, access: ShopAccess) {
+    await this.findOwned(id, access);
     return this.prisma.promotion.delete({ where: { id } });
   }
 }

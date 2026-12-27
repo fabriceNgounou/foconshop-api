@@ -2,12 +2,49 @@ import {
   Injectable,
   ForbiddenException,
   NotFoundException,
-  BadRequestException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, VendorStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
+import {
+  canManage,
+  OFFICIAL_SHOP_SLUG,
+  ShopAccess,
+} from '../common/shop-access';
+import { deleteUpload } from '../common/uploads';
+
+/** Produits que les clients peuvent voir et commander. */
+const VISIBLE = {
+  isActive: true,
+  vendor: { status: VendorStatus.APPROVED },
+} satisfies Prisma.ProductWhereInput;
+
+/** Tout ce qu'une fiche affiche, en une seule requête. */
+const CARD_INCLUDE = {
+  category: { select: { id: true, name: true, slug: true } },
+  vendor: {
+    select: { id: true, status: true, businessName: true, city: true },
+  },
+  variants: {
+    orderBy: { id: 'asc' },
+    include: { media: { orderBy: { id: 'asc' } } },
+  },
+  media: { orderBy: { id: 'asc' } },
+} satisfies Prisma.ProductInclude;
+
+const DETAIL_INCLUDE = {
+  ...CARD_INCLUDE,
+  vendor: {
+    select: {
+      id: true,
+      status: true,
+      businessName: true,
+      city: true,
+      codeUnique: true,
+    },
+  },
+} satisfies Prisma.ProductInclude;
 
 @Injectable()
 export class ProductService {
@@ -32,7 +69,7 @@ export class ProductService {
     });
 
     if (!category) {
-      throw new NotFoundException('Category not found');
+      throw new NotFoundException('Catégorie introuvable');
     }
 
     const product = await this.prisma.product.create({
@@ -57,84 +94,89 @@ export class ProductService {
     };
   }
 
-  async findMyProducts(vendorProfileId: number) {
-    if (!vendorProfileId) {
-      throw new BadRequestException('Vendor ID is required');
-    }
+  /** L'administrateur publie dans la boutique officielle, créée au besoin. */
+  async createFor(
+    user: { sub: number; role: string; vendorId: number | null },
+    dto: CreateProductDto,
+  ) {
+    const vendorId =
+      user.role === 'ADMIN'
+        ? (await this.officialShop(user.sub)).id
+        : user.vendorId!;
+    return this.create(vendorId, dto);
+  }
 
-    return this.prisma.product.findMany({
-      where: { vendorId: vendorProfileId },
-      orderBy: { createdAt: 'desc' },
+  private officialShop(userId: number) {
+    return this.prisma.vendorProfile.upsert({
+      where: { slug: OFFICIAL_SHOP_SLUG },
+      update: {},
+      create: {
+        userId,
+        slug: OFFICIAL_SHOP_SLUG,
+        businessName: 'FoconShop',
+        phone: '',
+        address: '',
+        city: 'Douala',
+        region: 'Littoral',
+        codeUnique: 'FOCONSHOP',
+        status: VendorStatus.APPROVED,
+      },
     });
   }
 
-  async findMyProductsByUser(userId: number) {
-    const vendor = await this.prisma.vendorProfile.findFirst({
-      where: { userId, status: 'APPROVED' },
-    });
+  findMyProducts(vendorProfileId: number | null) {
+    if (!vendorProfileId) return [];
+    return this.withRatings(
+      this.prisma.product.findMany({
+        where: { vendorId: vendorProfileId },
+        orderBy: { createdAt: 'desc' },
+        include: CARD_INCLUDE,
+      }),
+    );
+  }
 
-    if (!vendor) {
-      throw new ForbiddenException(
-        'User is not a vendor or has no approved shop',
-      );
-    }
-
-    return this.prisma.product.findMany({
-      where: { vendorId: vendor.id },
-      orderBy: { createdAt: 'desc' },
+  /** Ajoute la vraie note moyenne ; aucune note = null, jamais inventée. */
+  private async withRatings<T extends { id: number }>(query: Promise<T[]>) {
+    const products = await query;
+    const ratings = await this.prisma.rating.groupBy({
+      by: ['productId'],
+      where: { productId: { in: products.map((p) => p.id) } },
+      _avg: { value: true },
+      _count: true,
     });
+    const byId = new Map(ratings.map((r) => [r.productId, r]));
+    return products.map((product) => ({
+      ...product,
+      rating: byId.get(product.id)?._avg.value ?? null,
+      reviewCount: byId.get(product.id)?._count ?? 0,
+    }));
   }
 
   async findOnePublic(productId: number) {
-    const product = await this.prisma.product.findUnique({
-      where: { id: productId },
-      include: {
-        vendor: {
-          select: {
-            id: true,
-            status: true,
-            codeUnique: true,
-            businessName: true,
-          },
-        },
-        variants: {
-          select: {
-            id: true,
-            name: true,
-            price: true,
-            intraCityDeliveryFee: true,     // ✅ AJOUT
-            interCityDeliveryFee: true,     // ✅ AJOUT
-          },
-        },
-      },
-    });
-
-    if (!product) {
-      throw new NotFoundException('Product not found');
-    }
-
+    const [product] = await this.withRatings(
+      this.prisma.product.findMany({
+        where: { id: productId, ...VISIBLE },
+        include: DETAIL_INCLUDE,
+      }),
+    );
+    if (!product) throw new NotFoundException('Produit introuvable');
     return product;
   }
 
-  async update(
-    productId: number,
-    vendorProfileId: number,
-    dto: UpdateProductDto,
-  ) {
+  async update(productId: number, access: ShopAccess, dto: UpdateProductDto) {
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
     });
 
     if (!product) {
-      throw new NotFoundException('Product not found');
+      throw new NotFoundException('Produit introuvable');
     }
 
-    if (product.vendorId !== vendorProfileId) {
-      throw new ForbiddenException('You cannot update this product');
+    if (!canManage(access, product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
     }
 
-    const titleChanged =
-      dto.title !== undefined && dto.title !== product.title;
+    const titleChanged = dto.title !== undefined && dto.title !== product.title;
 
     let newSlug: string | undefined;
 
@@ -142,11 +184,10 @@ export class ProductService {
       newSlug = this.buildSlug(dto.title ?? product.title, product.id);
 
       if (product.slug) {
-        await this.prisma.productSlugHistory.create({
-          data: {
-            productId: product.id,
-            slug: product.slug,
-          },
+        await this.prisma.productSlugHistory.upsert({
+          where: { slug: product.slug },
+          update: {},
+          create: { productId: product.id, slug: product.slug },
         });
       }
     }
@@ -160,117 +201,76 @@ export class ProductService {
     });
   }
 
-  async remove(productId: number, vendorProfileId: number) {
+  /** Les commandes passées gardent leur copie du nom, du modèle et du prix. */
+  async remove(productId: number, access: ShopAccess) {
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
-      include: {
-        variants: {
-          include: {
-            OrderItem: true,
-          },
-        },
-      },
+      include: { media: { select: { url: true } } },
     });
-
-    if (!product) {
-      throw new NotFoundException('Product not found');
+    if (!product) throw new NotFoundException('Produit introuvable');
+    if (!canManage(access, product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
     }
-
-    if (product.vendorId !== vendorProfileId) {
-      throw new ForbiddenException('You cannot delete this product');
-    }
-
-    const hasOrders = product.variants.some(
-      (variant) => variant.OrderItem.length > 0,
-    );
-
-    if (hasOrders) {
-      throw new BadRequestException(
-        'Impossible de supprimer un produit déjà commandé',
-      );
-    }
-
-    return this.prisma.product.delete({
-      where: { id: productId },
-    });
+    await this.prisma.product.delete({ where: { id: productId } });
+    product.media.forEach(({ url }) => deleteUpload(url));
+    return { message: 'Produit supprimé' };
   }
 
-  async findAllPublic() {
-    return this.prisma.product.findMany({
-      orderBy: { createdAt: 'desc' },
-      include: {
-        category: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-          },
-        },
-        vendor: {
-          select: {
-            id: true,
-            status: true,
-            businessName: true,
-          },
-        },
-      },
-    });
+  /** `all` : aussi les produits masqués, pour l'administration. */
+  findAllPublic(all = false) {
+    return this.withRatings(
+      this.prisma.product.findMany({
+        where: all ? {} : VISIBLE,
+        orderBy: { createdAt: 'desc' },
+        include: CARD_INCLUDE,
+      }),
+    );
   }
 
   async findOnePublicBySlug(slug: string) {
-    const product = await this.prisma.product.findUnique({
-      where: { slug },
-      include: {
-        vendor: {
-          select: {
-            id: true,
-            status: true,
-            codeUnique: true,
-            businessName: true,
-          },
-        },
-        category: {
-          select: { id: true, name: true, slug: true },
-        },
-        variants: {
-          select: {
-            id: true,
-            name: true,
-            price: true,
-            intraCityDeliveryFee: true,     // ✅ AJOUT
-            interCityDeliveryFee: true,     // ✅ AJOUT
-          },
-        },
-      },
-    });
-
+    const [product] = await this.withRatings(
+      this.prisma.product.findMany({
+        where: { slug, ...VISIBLE },
+        include: DETAIL_INCLUDE,
+      }),
+    );
     if (!product) {
       const history = await this.prisma.productSlugHistory.findUnique({
         where: { slug },
         include: { product: true },
       });
-
-      if (!history) throw new NotFoundException('Product not found');
-
+      if (!history) throw new NotFoundException('Produit introuvable');
       return { redirectTo: history.product.slug };
     }
 
-    return { product };
+    const similarProducts = await this.withRatings(
+      this.prisma.product.findMany({
+        where: {
+          ...VISIBLE,
+          id: { not: product.id },
+          ...(product.categoryId ? { categoryId: product.categoryId } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 12,
+        include: CARD_INCLUDE,
+      }),
+    );
+    return { product, similarProducts };
   }
 
   async toggleActiveStatus(
     productId: number,
-    vendorProfileId: number,
+    access: ShopAccess,
     status: boolean,
   ) {
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
     });
 
-    if (!product) throw new NotFoundException('Product not found');
+    if (!product) throw new NotFoundException('Produit introuvable');
 
-    if (product.vendorId !== vendorProfileId) {
-      throw new ForbiddenException('You cannot change this product');
+    if (!canManage(access, product.vendorId)) {
+      throw new ForbiddenException('Ce produit ne vous appartient pas');
     }
 
     return this.prisma.product.update({

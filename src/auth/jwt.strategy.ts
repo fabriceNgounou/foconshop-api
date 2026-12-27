@@ -1,22 +1,45 @@
-// src/auth/jwt.strategy.ts
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
+import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(configService: ConfigService) {
+  constructor(
+    configService: ConfigService,
+    private readonly prisma: PrismaService,
+  ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: configService.get<string>('JWT_SECRET') || process.env.JWT_SECRET,
+      secretOrKey: configService.getOrThrow<string>('JWT_SECRET'),
     });
   }
 
-  async validate(payload: any) {
-    // payload contains { sub, email, role }
-    // Passport will assign it to req.user
-    return payload;
+  /**
+   * Le compte est relu à chaque appel : supprimer un compte, retirer un rôle ou
+   * suspendre une boutique prend effet tout de suite.
+   */
+  async validate(payload: { sub: number }) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: {
+        id: true,
+        username: true,
+        email: true,
+        phone: true,
+        role: true,
+        vendor: {
+          where: { status: 'APPROVED' },
+          orderBy: { id: 'asc' },
+          take: 1,
+          select: { id: true },
+        },
+      },
+    });
+    if (!user) throw new UnauthorizedException();
+    const { vendor, ...account } = user;
+    return { ...account, sub: user.id, vendorId: vendor[0]?.id ?? null };
   }
 }

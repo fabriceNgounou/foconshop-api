@@ -21,6 +21,7 @@ enum VendorStatus {
 
 enum OrderStatus {
   PENDING
+  CONFIRMED
   PAID
   CANCELLED
 }
@@ -160,7 +161,7 @@ model PasswordReset {
 
 model VendorProfile {
   id     Int  @id @default(autoincrement())
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId Int
 
   businessName String
@@ -189,7 +190,7 @@ model VendorProfile {
 
 model OtpCode {
   id        Int      @id @default(autoincrement())
-  user      User     @relation(fields: [userId], references: [id])
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId    Int
   code      String
   expiresAt DateTime
@@ -198,7 +199,7 @@ model OtpCode {
 
 model KycDocument {
   id              Int           @id @default(autoincrement())
-  vendorProfile   VendorProfile @relation(fields: [vendorProfileId], references: [id])
+  vendorProfile   VendorProfile @relation(fields: [vendorProfileId], references: [id], onDelete: Cascade)
   vendorProfileId Int
   type            String
   url             String
@@ -208,7 +209,7 @@ model KycDocument {
 
 model Product {
   id          Int            @id @default(autoincrement())
-  vendor      VendorProfile? @relation(fields: [vendorId], references: [id])
+  vendor      VendorProfile? @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   vendorId    Int?
   category    Category?      @relation(fields: [categoryId], references: [id])
   categoryId  Int?
@@ -234,7 +235,7 @@ model Product {
 
 model ProductSlugHistory {
   id        Int      @id @default(autoincrement())
-  product   Product  @relation(fields: [productId], references: [id])
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   productId Int
   slug      String   @unique
   createdAt DateTime @default(now())
@@ -319,7 +320,7 @@ model Media {
 
 model Cart {
   id        Int        @id @default(autoincrement())
-  user      User       @relation(fields: [userId], references: [id])
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId    Int        @unique
   items     CartItem[]
   createdAt DateTime   @default(now())
@@ -337,7 +338,7 @@ model CartItem {
   id             Int            @id @default(autoincrement())
   cart           Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
   cartId         Int
-  productVariant ProductVariant @relation(fields: [variantId], references: [id])
+  productVariant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
   variantId      Int
   quantity       Int
   unitPrice      Float
@@ -377,6 +378,11 @@ model Order {
   subtotal    Float?
   deliveryFee Float?
   totalAmount Float
+  // deliveryFee vide = « à confirmer par téléphone » (ville non renseignée)
+
+  couponCode        String?
+  discountAmount    Float   @default(0)
+  loyaltyPointsUsed Int     @default(0)
 
   deliveryType DeliveryType @default(INTRA_CITY)
   deliveryCity String       @default("")
@@ -407,10 +413,14 @@ model OrderItem {
   order   Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId Int
 
-  variant   ProductVariant @relation(fields: [variantId], references: [id])
-  variantId Int
+  // Vide si le produit a été supprimé depuis : le détail reste lisible ci-dessous.
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  variantId Int?
+  productId Int? // copie au moment de l'achat
+  vendorId  Int? // copie au moment de l'achat
 
-  name              String
+  name              String // nom du produit
+  variantName       String? // modèle choisi par le client
   unitPrice         Float
   originalUnitPrice Float?
   quantity          Int
@@ -423,7 +433,7 @@ model OrderItem {
 
 model Payment {
   id      Int   @id @default(autoincrement())
-  order   Order @relation(fields: [orderId], references: [id])
+  order   Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId Int   @unique
 
   method PaymentMethod
@@ -439,7 +449,7 @@ model Payment {
 
 model PaymentAttempt {
   id        Int     @id @default(autoincrement())
-  payment   Payment @relation(fields: [paymentId], references: [id])
+  payment   Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   paymentId Int
 
   providerRef String?
@@ -451,7 +461,7 @@ model PaymentAttempt {
 model Invoice {
   id        Int    @id @default(autoincrement())
   reference String @unique
-  order     Order  @relation(fields: [orderId], references: [id])
+  order     Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId   Int
   user      User?  @relation("UserInvoices", fields: [userId], references: [id])
   userId    Int?
@@ -472,7 +482,7 @@ model TransactionLog {
 
 model Shipment {
   id        Int             @id @default(autoincrement())
-  order     Order           @relation(fields: [orderId], references: [id])
+  order     Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId   Int             @unique
   status    ShipmentStatus  @default(CREATED)
   events    TrackingEvent[]
@@ -491,7 +501,7 @@ model TrackingEvent {
 
 model LoyaltyWallet {
   id     Int  @id @default(autoincrement())
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId Int  @unique
 
   balance Int            @default(0)
@@ -506,7 +516,7 @@ model LoyaltyEntry {
   wallet   LoyaltyWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
   walletId Int
 
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId Int
 
   type      LoyaltyEntryType
@@ -536,10 +546,10 @@ model Coupon {
 
 model CouponUsage {
   id       Int    @id @default(autoincrement())
-  coupon   Coupon @relation(fields: [couponId], references: [id])
+  coupon   Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
   couponId Int
 
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId Int
 
   // ✅ AJOUTS pour analytics admin
@@ -556,10 +566,10 @@ model CouponUsage {
 
 model Referral {
   id         Int  @id @default(autoincrement())
-  referrer   User @relation("Referrer", fields: [referrerId], references: [id])
+  referrer   User @relation("Referrer", fields: [referrerId], references: [id], onDelete: Cascade)
   referrerId Int
 
-  referee   User @relation("Referee", fields: [refereeId], references: [id])
+  referee   User @relation("Referee", fields: [refereeId], references: [id], onDelete: Cascade)
   refereeId Int
 
   rewardGiven Boolean  @default(false)
@@ -570,10 +580,10 @@ model Referral {
 
 model ReturnRequest {
   id      Int   @id @default(autoincrement())
-  order   Order @relation(fields: [orderId], references: [id])
+  order   Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId Int
 
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId Int
 
   reason String
@@ -589,10 +599,10 @@ model ReturnRequest {
 
 model ReturnItem {
   id              Int           @id @default(autoincrement())
-  returnRequest   ReturnRequest @relation(fields: [returnRequestId], references: [id])
+  returnRequest   ReturnRequest @relation(fields: [returnRequestId], references: [id], onDelete: Cascade)
   returnRequestId Int
 
-  orderItem   OrderItem @relation(fields: [orderItemId], references: [id])
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
   orderItemId Int
 
   quantity Int
@@ -600,10 +610,10 @@ model ReturnItem {
 
 model Dispute {
   id      Int   @id @default(autoincrement())
-  order   Order @relation(fields: [orderId], references: [id])
+  order   Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId Int
 
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId Int
 
   message String
@@ -619,7 +629,7 @@ model Dispute {
 
 model Resolution {
   id        Int     @id @default(autoincrement())
-  dispute   Dispute @relation(fields: [disputeId], references: [id])
+  dispute   Dispute @relation(fields: [disputeId], references: [id], onDelete: Cascade)
   disputeId Int     @unique
 
   type      ResolutionType
@@ -633,7 +643,7 @@ model Notification {
   id Int @id @default(autoincrement())
 
   userId Int?
-  user   User? @relation(fields: [userId], references: [id])
+  user   User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   title   String
   message String
@@ -660,22 +670,28 @@ enum NotificationType {
   NEW_REVIEW
   NEW_RATING
   CART_REMINDER
+
+  ORDER_CONFIRMED
+  ORDER_DELIVERED
+  ORDER_CANCELLED
+  NEW_MESSAGE
+  ANNOUNCEMENT
 }
 
 model Rating {
   id Int @id @default(autoincrement())
 
   userId Int
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   orderId Int?
-  order   Order? @relation(fields: [orderId], references: [id])
+  order   Order? @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   productId Int?
-  product   Product? @relation(fields: [productId], references: [id])
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   vendorId Int?
-  vendor   VendorProfile? @relation(fields: [vendorId], references: [id])
+  vendor   VendorProfile? @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
   value Int
 
@@ -686,15 +702,32 @@ model Review {
   id Int @id @default(autoincrement())
 
   userId Int
-  user   User @relation(fields: [userId], references: [id])
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   productId Int?
-  product   Product? @relation(fields: [productId], references: [id])
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   vendorId Int?
-  vendor   VendorProfile? @relation(fields: [vendorId], references: [id])
+  vendor   VendorProfile? @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
   content String
 
   createdAt DateTime @default(now())
+}
+
+model ContactMessage {
+  id     Int  @id @default(autoincrement())
+  userId Int?
+
+  name    String
+  phone   String?
+  email   String?
+  message String
+
+  isRead    Boolean   @default(false)
+  reply     String?
+  repliedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([createdAt])
 }

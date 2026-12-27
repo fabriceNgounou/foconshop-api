@@ -13,7 +13,7 @@ describe('Routes vendeur de /orders', () => {
   let app: NestExpressApplication;
   let user: { sub: number; role: string; vendorId: number | null };
   const service = {
-    updateOrderStatusByVendor: jest.fn().mockResolvedValue({}),
+    setStep: jest.fn().mockResolvedValue({}),
     findOrdersForVendor: jest.fn().mockResolvedValue([]),
   };
   const vendors: Record<number, string> = { 7: 'APPROVED', 8: 'PENDING' };
@@ -73,7 +73,25 @@ describe('Routes vendeur de /orders', () => {
   ])('interdit à %s de marquer une commande payée', async (_, vendorId) => {
     user = { sub: 1, role: 'CLIENT', vendorId };
     await markPaid().expect(403);
-    expect(service.updateOrderStatusByVendor).not.toHaveBeenCalled();
+    expect(service.setStep).not.toHaveBeenCalled();
+  });
+
+  it('laisse un vendeur approuvé faire avancer sa commande', async () => {
+    user = { sub: 2, role: 'VENDOR', vendorId: 7 };
+    await markPaid().expect(200);
+    expect(service.setStep).toHaveBeenCalledWith(1, 'DELIVERED', {
+      role: 'vendor',
+      vendorId: 7,
+    });
+  });
+
+  it('refuse un statut inconnu', async () => {
+    user = { sub: 2, role: 'VENDOR', vendorId: 7 };
+    await request(app.getHttpServer())
+      .patch('/orders/vendor/1/status')
+      .send({ status: 'GRATUIT' })
+      .expect(400);
+    expect(service.setStep).not.toHaveBeenCalled();
   });
 
   it('interdit à un client de lister les commandes vendeur', async () => {

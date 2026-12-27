@@ -1,7 +1,4 @@
-import {
-  Injectable,
-  BadRequestException,
-} from '@nestjs/common';
+import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 @Injectable()
 export class CouponsService {
@@ -12,7 +9,7 @@ export class CouponsService {
    */
   async checkCoupon(userId: number, code: string) {
     const coupon = await this.prisma.coupon.findUnique({
-      where: { code },
+      where: { code: code.trim().toUpperCase() },
     });
 
     if (!coupon) {
@@ -27,62 +24,28 @@ export class CouponsService {
       throw new BadRequestException('Coupon expiré');
     }
 
-    if (
-      coupon.maxUses !== null &&
-      coupon.usedCount >= coupon.maxUses
-    ) {
-      throw new BadRequestException(
-        'Coupon épuisé',
-      );
+    if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) {
+      throw new BadRequestException('Coupon épuisé');
     }
 
-    const alreadyUsed =
-      await this.prisma.couponUsage.findUnique({
-        where: {
-          couponId_userId: {
-            couponId: coupon.id,
-            userId,
-          },
+    const alreadyUsed = await this.prisma.couponUsage.findUnique({
+      where: {
+        couponId_userId: {
+          couponId: coupon.id,
+          userId,
         },
-      });
+      },
+    });
 
     if (alreadyUsed) {
-      throw new BadRequestException(
-        'Coupon déjà utilisé',
-      );
+      throw new BadRequestException('Coupon déjà utilisé');
     }
 
     return {
+      valid: true,
       code: coupon.code,
       type: coupon.type,
       value: coupon.value,
     };
-  }
-
-  /**
-   * Marquer un coupon comme utilisé
-   * (appelé plus tard lors de la validation d’une commande)
-   */
-  async markAsUsed(
-    couponId: number,
-    userId: number,
-  ) {
-    await this.prisma.$transaction(async tx => {
-      await tx.couponUsage.create({
-        data: {
-          couponId,
-          userId,
-        },
-      });
-
-      await tx.coupon.update({
-        where: { id: couponId },
-        data: {
-          usedCount: {
-            increment: 1,
-          },
-        },
-      });
-    });
   }
 }

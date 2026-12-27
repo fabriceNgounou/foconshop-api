@@ -1,5 +1,5 @@
 // src/address/address.service.ts
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAddressDto } from './dto/create-address.dto';
 
@@ -13,9 +13,9 @@ export class AddressService {
         userId,
         fullName: dto.fullName,
         phone: dto.phone,
-        addressLine: dto.addressLine,
-        city: dto.city,
-        country: dto.country,
+        addressLine: dto.addressLine ?? '',
+        city: dto.city ?? '',
+        country: dto.country || 'Cameroun',
       },
     });
   }
@@ -25,5 +25,15 @@ export class AddressService {
       where: { userId },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  /** Détachée du compte et non effacée : d'anciennes commandes l'utilisent. */
+  async remove(userId: number, id: number) {
+    const { count } = await this.prisma.address.updateMany({
+      where: { id, userId },
+      data: { userId: null },
+    });
+    if (count === 0) throw new NotFoundException('Adresse introuvable');
+    return { message: 'Adresse supprimée' };
   }
 }

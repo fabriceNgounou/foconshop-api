@@ -12,9 +12,8 @@ import {
 
 import { ProductVariantService } from './product-variant.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { RolesGuard } from '../auth/guards/roles.guard';
-import { Roles } from '../auth/roles.decorator';
-import { Role } from '@prisma/client';
+import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
+import { shopAccess } from '../common/shop-access';
 import { CreateProductVariantDto } from './dto/create-product-variant.dto';
 import { UpdateProductVariantDto } from './dto/update-product-variant.dto';
 
@@ -29,48 +28,31 @@ export class ProductVariantController {
   }
 
   /* 🔐 VENDOR – CREATE VARIANT */
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.VENDOR)
+  @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Post()
   create(
     @Param('productId') productId: string,
     @Body() dto: CreateProductVariantDto,
     @Req() req: any,
   ) {
-    return this.service.create(
-      Number(productId),
-      req.user.vendorId,
-      dto,
-    );
+    return this.service.create(Number(productId), shopAccess(req.user), dto);
   }
 
   /* 🔐 VENDOR – UPDATE VARIANT */
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.VENDOR)
+  @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Patch(':variantId')
   update(
     @Param('variantId') variantId: string,
     @Body() dto: UpdateProductVariantDto,
     @Req() req: any,
   ) {
-    return this.service.update(
-      Number(variantId),
-      req.user.vendorId,
-      dto,
-    );
+    return this.service.update(Number(variantId), shopAccess(req.user), dto);
   }
 
   /* 🔐 VENDOR – DELETE VARIANT */
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.VENDOR)
+  @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Delete(':variantId')
-  remove(
-    @Param('variantId') variantId: string,
-    @Req() req: any,
-  ) {
-    return this.service.remove(
-      Number(variantId),
-      req.user.vendorId,
-    );
+  remove(@Param('variantId') variantId: string, @Req() req: any) {
+    return this.service.remove(Number(variantId), shopAccess(req.user));
   }
 }

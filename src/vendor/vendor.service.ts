@@ -1,23 +1,48 @@
 // src/vendor/vendor.service.ts
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { CreateKycDto } from './dto/create-kyc.dto';
 import { VendorStatus, Role } from '@prisma/client';
 import { CreateVendorDto } from './dto/create-vendor.dto';
 import { NotificationType } from '@prisma/client';
 import { NotificationService } from '../notifications/notification.service';
 import slugify from 'slugify';
-import { join } from 'path';
-import * as fs from 'fs';
+import { EmailService } from '../email/email.service';
+import { OFFICIAL_SHOP_SLUG } from '../common/shop-access';
+import { deleteUpload, signKycDocs } from '../common/uploads';
 
 @Injectable()
 export class VendorService {
-  constructor(private prisma: PrismaService,
-              private notificationService: NotificationService) {}
+  private readonly logger = new Logger(VendorService.name);
+
+  constructor(
+    private prisma: PrismaService,
+    private notificationService: NotificationService,
+    private emailService: EmailService,
+  ) {}
+
+  /** Boutique du compte, même en attente : les pièces servent à la valider. */
+  private async findMyShop(userId: number) {
+    const shops = await this.prisma.vendorProfile.findMany({
+      where: { userId },
+      orderBy: { id: 'asc' },
+    });
+    const shop = shops.find((s) => s.status === 'APPROVED') ?? shops[0];
+    if (!shop) throw new NotFoundException('Boutique introuvable');
+    return shop;
+  }
 
   async createVendor(userId: number, dto: CreateVendorDto) {
-    const shopCount = await this.prisma.vendorProfile.count({ where: { userId } });
-    if (shopCount >= 5) throw new BadRequestException('Maximum 5 shops allowed');
+    const shopCount = await this.prisma.vendorProfile.count({
+      where: { userId },
+    });
+    if (shopCount >= 5)
+      throw new BadRequestException('5 boutiques au maximum par compte');
 
     const baseSlug = slugify(dto.businessName, { lower: true, strict: true });
     const slug = `${baseSlug}-${Date.now()}`;
@@ -56,49 +81,34 @@ export class VendorService {
     return vendor;
   }
 
-  async getByUserId(userId: number) {
-    const vendors = await this.prisma.vendorProfile.findMany({
-      where: { userId },
-      include: { 
-        kycDocs: true, 
-        products: true, 
-        user: { select: { email: true, phone: true } } 
-      },
-      orderBy: { createdAt: 'desc' }
-    });
-
-    return vendors;
-  }
-
-
   // ✅ NOUVELLE : Récupérer toutes mes boutiques avec détails
   async getMyShops(userId: number) {
     const vendors = await this.prisma.vendorProfile.findMany({
       where: { userId },
-      include: { 
-        kycDocs: true, 
+      include: {
+        kycDocs: true,
         products: {
           select: {
             id: true,
             title: true,
             isActive: true,
-          }
+          },
         },
         category: {
           select: {
             id: true,
             name: true,
             slug: true,
-          }
+          },
         },
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
     });
 
     return {
       totalShops: vendors.length,
       remainingSlots: 5 - vendors.length,
-      shops: vendors.map(vendor => ({
+      shops: vendors.map((vendor) => ({
         id: vendor.id,
         businessName: vendor.businessName,
         slug: vendor.slug,
@@ -113,7 +123,7 @@ export class VendorService {
         createdAt: vendor.createdAt,
         productsCount: vendor.products.length,
         kycDocsCount: vendor.kycDocs.length,
-        kycDocs: vendor.kycDocs,
+        kycDocs: signKycDocs(vendor.kycDocs),
       })),
     };
   }
@@ -121,33 +131,33 @@ export class VendorService {
   // ✅ NOUVELLE : Version publique des boutiques
   async getPublicShops(userId: number) {
     const vendors = await this.prisma.vendorProfile.findMany({
-      where: { 
+      where: {
         userId,
         status: 'APPROVED',
       },
-      include: { 
+      include: {
         products: {
           where: { isActive: true },
           select: {
             id: true,
             title: true,
             slug: true,
-          }
+          },
         },
         category: {
           select: {
             id: true,
             name: true,
             slug: true,
-          }
+          },
         },
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
     });
 
     return {
       totalShops: vendors.length,
-      shops: vendors.map(vendor => ({
+      shops: vendors.map((vendor) => ({
         id: vendor.id,
         businessName: vendor.businessName,
         slug: vendor.slug,
@@ -165,28 +175,28 @@ export class VendorService {
   // ✅ NOUVELLE : Stats des boutiques
   async getMyShopsCount(userId: number) {
     const count = await this.prisma.vendorProfile.count({
-      where: { userId }
+      where: { userId },
     });
 
     const approvedCount = await this.prisma.vendorProfile.count({
-      where: { 
+      where: {
         userId,
         status: 'APPROVED',
-      }
+      },
     });
 
     const pendingCount = await this.prisma.vendorProfile.count({
-      where: { 
+      where: {
         userId,
         status: 'PENDING',
-      }
+      },
     });
 
     const rejectedCount = await this.prisma.vendorProfile.count({
-      where: { 
+      where: {
         userId,
         status: 'REJECTED',
-      }
+      },
     });
 
     return {
@@ -198,54 +208,13 @@ export class VendorService {
     };
   }
 
-
-  async getById(id: number) {
-    const vendor = await this.prisma.vendorProfile.findUnique({
-      where: { id },
-      include: { kycDocs: true, products: true, user: { select: { email: true, phone: true } } },
-    });
-    if (!vendor) throw new NotFoundException('Vendor not found');
-    return vendor;
-  }
-
-  // ✅ MÉTHODE EXISTANTE (garde compatibilité avec l'ancien système)
-  async addKycDocument(vendorId: number, dto: CreateKycDto) {
-    const vendor = await this.prisma.vendorProfile.findUnique({
-      where: { id: vendorId },
-    });
-
-    if (!vendor) {
-      throw new NotFoundException('Vendor profile not found');
-    }
-
-    return this.prisma.kycDocument.create({
-      data: {
-        vendorProfileId: vendorId,
-        type: dto.type,
-        url: dto.url,
-        status: 'PENDING',
-      },
-    });
-  }
-
   // Upload de document KYC avec fichier physique
-  async addKycDocumentWithFile(
-    vendorId: number, 
-    url: string, 
-    type: string, 
-    fileSize: number
-  ) {
-    const vendor = await this.prisma.vendorProfile.findUnique({
-      where: { id: vendorId },
-    });
-
-    if (!vendor) {
-      throw new NotFoundException('Vendor profile not found');
-    }
+  async addKycDocumentWithFile(userId: number, url: string, type: string) {
+    const { id: vendorId } = await this.findMyShop(userId);
 
     // ✅ Vérifier le nombre de documents existants pour ce type
     const docCount = await this.prisma.kycDocument.count({
-      where: { 
+      where: {
         vendorProfileId: vendorId,
         type,
       },
@@ -253,14 +222,8 @@ export class VendorService {
 
     if (docCount >= 1) {
       throw new BadRequestException(
-        `Un document de type ${type} existe déjà. Veuillez le supprimer avant d'en ajouter un nouveau.`
+        `Un document de type ${type} existe déjà. Veuillez le supprimer avant d'en ajouter un nouveau.`,
       );
-    }
-
-    // ✅ Vérifier la taille du fichier (max 5 Mo)
-    const MAX_FILE_SIZE = 5 * 1024 * 1024;
-    if (fileSize > MAX_FILE_SIZE) {
-      throw new BadRequestException('Le document ne peut pas dépasser 5 Mo');
     }
 
     return this.prisma.kycDocument.create({
@@ -274,69 +237,48 @@ export class VendorService {
   }
 
   // Mettre à jour un document KYC
-  async updateKycDocument(
-    kycDocId: number,
-    vendorId: number,
-    newUrl: string,
-    fileSize: number
-  ) {
+  async updateKycDocument(kycDocId: number, userId: number, newUrl: string) {
     const kycDoc = await this.prisma.kycDocument.findUnique({
       where: { id: kycDocId },
+      include: { vendorProfile: { select: { userId: true } } },
     });
 
     if (!kycDoc) {
       throw new NotFoundException('Document KYC introuvable');
     }
 
-    if (kycDoc.vendorProfileId !== vendorId) {
+    if (kycDoc.vendorProfile.userId !== userId) {
       throw new ForbiddenException('Accès refusé à ce document');
     }
 
-    // ✅ Vérifier la taille du fichier
-    const MAX_FILE_SIZE = 5 * 1024 * 1024;
-    if (fileSize > MAX_FILE_SIZE) {
-      throw new BadRequestException('Le document ne peut pas dépasser 5 Mo');
-    }
-
-    // ✅ Supprimer l'ancien fichier
-    const oldPath = join(process.cwd(), kycDoc.url);
-    if (fs.existsSync(oldPath)) {
-      fs.unlinkSync(oldPath);
-    }
-
-    return this.prisma.kycDocument.update({
+    const updated = await this.prisma.kycDocument.update({
       where: { id: kycDocId },
-      data: {
-        url: newUrl,
-        status: 'PENDING',
-      },
+      data: { url: newUrl, status: 'PENDING' },
     });
+    deleteUpload(kycDoc.url);
+    return updated;
   }
 
   //  Supprimer un document KYC
-  async deleteKycDocument(kycDocId: number, vendorId: number) {
+  async deleteKycDocument(kycDocId: number, userId: number) {
     const kycDoc = await this.prisma.kycDocument.findUnique({
       where: { id: kycDocId },
+      include: { vendorProfile: { select: { userId: true } } },
     });
 
     if (!kycDoc) {
       throw new NotFoundException('Document KYC introuvable');
     }
 
-    if (kycDoc.vendorProfileId !== vendorId) {
+    if (kycDoc.vendorProfile.userId !== userId) {
       throw new ForbiddenException('Accès refusé à ce document');
-    }
-
-    // ✅ Supprimer le fichier physique
-    const filePath = join(process.cwd(), kycDoc.url);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
     }
 
     await this.prisma.kycDocument.delete({
       where: { id: kycDocId },
     });
 
+    deleteUpload(kycDoc.url);
     return { message: 'Document KYC supprimé avec succès' };
   }
 
@@ -353,23 +295,27 @@ export class VendorService {
     });
 
     if (!vendor) {
-      throw new NotFoundException('Vendor not found');
+      throw new NotFoundException('Boutique introuvable');
     }
 
-    if (vendor.status === VendorStatus.APPROVED) {
-      throw new BadRequestException('Vendor already approved');
+    if (vendor.slug === OFFICIAL_SHOP_SLUG) {
+      throw new BadRequestException('La boutique officielle reste ouverte');
+    }
+
+    if (vendor.status === status) {
+      throw new BadRequestException('La boutique a déjà ce statut');
     }
 
     if (status !== VendorStatus.APPROVED && status !== VendorStatus.REJECTED) {
-      throw new BadRequestException('Invalid vendor status');
+      throw new BadRequestException('Statut de boutique invalide');
     }
 
     const codeUnique =
       status === VendorStatus.APPROVED
-        ? this.generateCodeUnique(vendor.id)
-        : null;
+        ? (vendor.codeUnique ?? this.generateCodeUnique(vendor.id))
+        : vendor.codeUnique;
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const updatedVendor = await tx.vendorProfile.update({
         where: { id: vendorId },
         data: {
@@ -379,102 +325,82 @@ export class VendorService {
       });
 
       if (status === VendorStatus.APPROVED) {
-        await tx.user.update({
-          where: { id: vendor.userId },
-          data: {
-            role: Role.VENDOR,
-          },
+        // Un administrateur qui ouvre une boutique reste administrateur.
+        await tx.user.updateMany({
+          where: { id: vendor.userId, role: Role.CLIENT },
+          data: { role: Role.VENDOR },
         });
       }
 
       return updatedVendor;
     });
+
+    const approved = status === VendorStatus.APPROVED;
+    await this.notificationService.createNotification({
+      userId: vendor.userId,
+      title: approved ? 'Boutique validée' : 'Boutique non validée',
+      message: approved
+        ? `${vendor.businessName} est ouverte : ajoutez vos produits.`
+        : `${vendor.businessName} n'est pas validée pour le moment. Écrivez-nous pour en savoir plus.`,
+      type: NotificationType.NEW_VENDOR,
+    });
+    void this.emailService
+      .sendShopDecision(vendor.user.email, vendor.businessName, approved)
+      .catch((error) =>
+        this.logger.error('E-mail de boutique en échec', error),
+      );
+    return result;
   }
 
   async getPendingVendors() {
-    return this.prisma.vendorProfile.findMany({
+    const vendors = await this.prisma.vendorProfile.findMany({
       where: { status: 'PENDING' },
       include: {
-        user: {
-          select: {
-            email: true,
-            phone: true,
-          },
-        },
+        user: { select: { email: true, phone: true } },
         kycDocs: true,
       },
-      orderBy: {
-        createdAt: 'asc',
-      },
+      orderBy: { createdAt: 'asc' },
     });
-  }
-
-  async findOrdersForVendor(userId: number) {
-    const vendor = await this.prisma.vendorProfile.findFirst({
-      where: { userId },
-    });
-    if (!vendor) return [];
-
-    return this.prisma.order.findMany({
-      where: {
-        items: {
-          some: {
-            variant: { product: { vendorId: vendor.id } },
-          },
-        },
-      },
-      include: {
-        items: true,
-        address: true,
-        shipment: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    return vendors.map((v) => ({ ...v, kycDocs: signKycDocs(v.kycDocs) }));
   }
 
   async getMyVendorProfile(userId: number) {
-    const vendor = await this.prisma.vendorProfile.findFirst({
-      where: { userId },
-      include: {
-        kycDocs: true,
-        products: true,
-      },
+    const { id } = await this.findMyShop(userId);
+    const vendor = await this.prisma.vendorProfile.findUniqueOrThrow({
+      where: { id },
+      include: { kycDocs: true, products: true },
     });
-
-    if (!vendor) {
-      throw new NotFoundException('Vendor profile not found');
-    }
-
-    return vendor;
+    return { ...vendor, kycDocs: signKycDocs(vendor.kycDocs) };
   }
 
-  async getVendorProfile(userId: number) {
+  /** Vitrine publique : ni téléphone, ni adresse, ni pièces du vendeur. */
+  async getVendorProfile(vendorId: number) {
     const vendor = await this.prisma.vendorProfile.findFirst({
-      where: { userId },
-      include: {
-        products: true,
+      where: { id: vendorId, status: 'APPROVED' },
+      select: {
+        id: true,
+        businessName: true,
+        slug: true,
+        description: true,
+        status: true,
+        codeUnique: true,
+        categoryId: true,
+        city: true,
+        region: true,
+        createdAt: true,
+        products: { where: { isActive: true } },
       },
     });
-
-    if (!vendor) {
-      throw new NotFoundException('Vendor profile not found');
-    }
-
+    if (!vendor) throw new NotFoundException('Boutique introuvable');
     return vendor;
   }
 
   async getMyKycDocuments(userId: number) {
-    const vendor = await this.prisma.vendorProfile.findFirst({
-      where: { userId },
-      include: {
-        kycDocs: true,
-      },
-    });
-
-    if (!vendor) {
-      throw new NotFoundException('Vendor profile not found');
-    }
-
-    return vendor.kycDocs;
+    const { id } = await this.findMyShop(userId);
+    return signKycDocs(
+      await this.prisma.kycDocument.findMany({
+        where: { vendorProfileId: id },
+      }),
+    );
   }
 }

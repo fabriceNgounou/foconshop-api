@@ -44,19 +44,16 @@ export class MetricsService {
         order.createdAt.getMonth() + 1,
       ).padStart(2, '0')}`;
 
-      salesByMonth[key] =
-        (salesByMonth[key] || 0) + order.totalAmount;
+      salesByMonth[key] = (salesByMonth[key] || 0) + order.totalAmount;
     }
 
     return {
       totalSales,
       totalOrders: orders.length,
-      byMonth: Object.entries(salesByMonth).map(
-        ([month, amount]) => ({
-          month,
-          amount,
-        }),
-      ),
+      byMonth: Object.entries(salesByMonth).map(([month, amount]) => ({
+        month,
+        amount,
+      })),
     };
   }
 
@@ -89,15 +86,10 @@ export class MetricsService {
       },
     });
 
-    const stats: Record<
-      string,
-      { itemsSold: number; revenue: number }
-    > = {};
+    const stats: Record<string, { itemsSold: number; revenue: number }> = {};
 
     for (const item of items) {
-      const category =
-        item.variant.product.category?.name ??
-        'Sans catégorie';
+      const category = item.variant?.product.category?.name ?? 'Sans catégorie';
 
       if (!stats[category]) {
         stats[category] = {
@@ -107,8 +99,7 @@ export class MetricsService {
       }
 
       stats[category].itemsSold += item.quantity;
-      stats[category].revenue +=
-        item.quantity * item.unitPrice;
+      stats[category].revenue += item.quantity * item.unitPrice;
     }
 
     return Object.entries(stats)
@@ -137,13 +128,10 @@ export class MetricsService {
       },
     });
 
-    const stats: Record<
-      string,
-      { orders: number; revenue: number }
-    > = {};
+    const stats: Record<string, { orders: number; revenue: number }> = {};
 
     for (const order of orders) {
-      const city = order.address.city;
+      const city = order.address.city || 'Non précisée';
 
       if (!stats[city]) {
         stats[city] = {
