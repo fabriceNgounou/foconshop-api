@@ -22,6 +22,7 @@ import { DeliveriesService } from './deliveries.service';
 import {
   CourierSettingsDto,
   CourierStatusDto,
+  PayDecisionDto,
   ProposeDto,
   SettleDto,
 } from './dto';
@@ -70,6 +71,12 @@ export class AdminCouriersController {
   @Delete('orders/:orderId')
   withdraw(@Param('orderId', ParseIntPipe) orderId: number) {
     return this.deliveries.withdraw(orderId, { role: 'admin' });
+  }
+
+  @Post('deliveries/:id/decision')
+  @HttpCode(200)
+  decide(@Param('id', ParseIntPipe) id: number, @Body() dto: PayDecisionDto) {
+    return this.deliveries.decide(id, dto);
   }
 
   @Get(':id/contract')

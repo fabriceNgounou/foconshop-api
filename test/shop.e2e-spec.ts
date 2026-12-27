@@ -1480,6 +1480,86 @@ describe('Livreurs', () => {
     await as('client').get('/couriers/deliveries').expect(403);
   });
 
+  it('laisse le livreur annuler avec une raison, puis l’administrateur décide de le payer', async () => {
+    const id = await hire('client', await link());
+    const start = async (...steps: string[]) => {
+      const orderId = await confirmed();
+      await as('admin')
+        .post(`/admin/couriers/orders/${orderId}`, { courierId: id })
+        .expect(200);
+      const d = (await tasks('client')).offers[0].id as number;
+      for (const step of steps)
+        await as('client')
+          .post(`/couriers/deliveries/${d}/${step}`)
+          .expect(200);
+      return { orderId, d };
+    };
+    const cancel = (who: string, d: number, reason?: string) =>
+      as(who).post(`/couriers/deliveries/${d}/cancel`, { reason });
+    const decide = (d: number, body: object, who = 'admin') =>
+      as(who).post(`/admin/couriers/deliveries/${d}/decision`, body);
+
+    const a = await start('accept', 'pickup');
+    await cancel('client', a.d).expect(400);
+    await cancel('client', a.d, '   ').expect(400);
+    await cancel('rival', a.d, 'Il ne veut plus').expect(403);
+    const { items } = await prisma.order.findUniqueOrThrow({
+      where: { id: a.orderId },
+      include: { items: true },
+    });
+    const before = await stock(items[0].variantId!);
+    await decide(a.d, { pay: true }).expect(400);
+    const list = (
+      await cancel('client', a.d, 'Il a acheté ailleurs').expect(200)
+    ).body;
+    expect(await stock(items[0].variantId!)).toBe(before + items[0].quantity);
+    expect(list).toMatchObject({
+      active: [],
+      payDue: 0,
+      toReturn: [{ orderId: a.orderId }],
+      cancelled: [{ cancelReason: 'Il a acheté ailleurs', payApproved: null }],
+    });
+    await cancel('client', a.d, 'Encore').expect(404);
+    await settle();
+    const sold = (await as('vendeur').get('/orders/vendor/my-orders')).body[0];
+    expect(sold.deliveries[0].cancelReason).toBe('Il a acheté ailleurs');
+    expect(JSON.stringify(await track(a.orderId))).not.toContain('ailleurs');
+    expect(
+      JSON.stringify((await as('admin').get('/notifications')).body),
+    ).toContain('Il a acheté ailleurs');
+    expect(
+      JSON.stringify((await as('client').get('/notifications')).body),
+    ).not.toContain(`Commande #${a.orderId} annulée`);
+
+    // Colis rendu, mais sans décision le livreur ne disparaît pas.
+    await as('admin')
+      .post(`/admin/couriers/${id}/settle`, { what: 'return', ids: [a.d] })
+      .expect(200);
+    await as('admin').delete(`/admin/couriers/${id}`).expect(400);
+    await as('admin').post(`/admin/couriers/${id}/settle`, {
+      what: 'pay',
+      ids: [a.d],
+    });
+    await decide(a.d, { pay: true }, 'client').expect(403);
+    await decide(a.d, { pay: true }).expect(200);
+    expect((await tasks('client')).payDue).toBe(1500);
+    await as('admin')
+      .post(`/admin/couriers/${id}/settle`, { what: 'pay', ids: [a.d] })
+      .expect(200);
+    expect((await tasks('client')).payDue).toBe(0);
+    await decide(a.d, { pay: false, note: 'Trop tard' }).expect(400);
+
+    const b = await start('accept');
+    await cancel('client', b.d, 'Il ne veut plus').expect(200);
+    expect((await tasks('client')).toReturn).toHaveLength(0);
+    await decide(b.d, { pay: false }).expect(400);
+    await decide(b.d, { pay: false, note: 'Pas de déplacement' }).expect(200);
+    const mine = await tasks('client');
+    expect(mine.payDue).toBe(0);
+    expect(mine.cancelled[0].payNote).toBe('Pas de déplacement');
+    await as('admin').delete(`/admin/couriers/${id}`).expect(200);
+  });
+
   it('ajoute au compte une commande passée sans compte', async () => {
     const { body } = await guestOrder().expect(201);
     expect(body.claimKey).toHaveLength(64);

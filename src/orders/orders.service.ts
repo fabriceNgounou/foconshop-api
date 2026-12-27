@@ -109,6 +109,9 @@ const ORDER_INCLUDE = {
       courierName: true,
       courierPhone: true,
       pickedUpAt: true,
+      cancelReason: true,
+      // À qui elle est proposée, avant sa réponse
+      courier: { select: { fullName: true } },
     },
   },
   // Étoiles déjà données par le client
@@ -671,7 +674,13 @@ export class OrdersService {
 
   /* -------------------------------- SUIVI --------------------------------- */
 
-  async setStep(orderId: number, step: OrderStep, actor: OrderActor) {
+  async setStep(
+    orderId: number,
+    step: OrderStep,
+    actor: OrderActor,
+    /** Raison d'un livreur qui annule. */
+    cancelReason?: string,
+  ) {
     let stopped: Delivery | null = null;
     await this.prisma.$transaction(async (tx) => {
       // Verrou : un double clic ne rend pas deux fois le stock ou les points.
@@ -690,7 +699,11 @@ export class OrdersService {
         if (!delivery || delivery.courierId !== actor.courierId) {
           throw new NotFoundException('Livraison introuvable');
         }
-        if (COURIER_STEPS[step]?.from !== delivery.status) {
+        if (
+          step === 'CANCELLED'
+            ? delivery.status === 'PROPOSED'
+            : COURIER_STEPS[step]?.from !== delivery.status
+        ) {
           throw new BadRequestException(
             'Suivez les étapes dans l’ordre : colis récupéré, en route, livré',
           );
@@ -736,10 +749,11 @@ export class OrdersService {
         }
         await this.cancel(tx, order, current === RANK.DELIVERED);
         if (delivery) {
-          stopped = delivery;
+          // Le livreur qui annule n'a pas à être prévenu.
+          if (actor.role !== 'courier') stopped = delivery;
           await tx.delivery.update({
             where: { id: delivery.id },
-            data: { status: 'CANCELLED', closedAt: new Date() },
+            data: { status: 'CANCELLED', closedAt: new Date(), cancelReason },
           });
         }
         return;

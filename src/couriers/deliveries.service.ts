@@ -13,7 +13,7 @@ import { NotificationService } from '../notifications/notification.service';
 import { OrderActor, OrdersService } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CouriersService } from './couriers.service';
-import { ProposeDto, SettleDto } from './dto';
+import { PayDecisionDto, ProposeDto, SettleDto } from './dto';
 import { TAKEN } from './settled';
 
 type Tx = Prisma.TransactionClient;
@@ -195,7 +195,11 @@ export class DeliveriesService {
         data: { cashReceivedAt: now },
       },
       pay: {
-        where: { ...own, status: 'DELIVERED', payPaidAt: null },
+        where: {
+          ...own,
+          payPaidAt: null,
+          OR: [{ status: 'DELIVERED' }, { payApproved: true }],
+        },
         data: { payPaidAt: now },
       },
       return: {
@@ -222,55 +226,99 @@ export class DeliveriesService {
     return this.couriers.overview();
   }
 
+  /** Le client a annulé : payer quand même le livreur, ou lui dire pourquoi non. */
+  async decide(id: number, { pay, note }: PayDecisionDto) {
+    const { count } = await this.prisma.delivery.updateMany({
+      where: { id, cancelReason: { not: null }, payPaidAt: null },
+      data: { payApproved: pay, payNote: note || null },
+    });
+    if (!count) {
+      throw new BadRequestException(
+        'Cette livraison est déjà payée ou n’a pas été annulée par le livreur',
+      );
+    }
+    const delivery = await this.prisma.delivery.findUniqueOrThrow({
+      where: { id },
+    });
+    if (delivery.courierId) {
+      await this.notifications.notifyCourier(delivery.courierId, {
+        title: `Commande #${delivery.orderId} annulée : ${pay ? 'vous serez payé' : 'pas de paiement'}`,
+        message: [note, pay && `Vous gagnez ${delivery.pay} FCFA.`]
+          .filter(Boolean)
+          .join(' '),
+      });
+    }
+    return this.couriers.overview();
+  }
+
   /* ------------------------------- LIVREUR -------------------------------- */
 
   async mine(courierId: number) {
-    const [offers, active, toReturn, done, unsettled] = await Promise.all([
-      this.prisma.delivery.findMany({
-        where: {
-          status: 'PROPOSED',
-          OR: [
-            { courierId },
-            { courierId: null, NOT: { refusedBy: { has: courierId } } },
-          ],
-        },
-        include: FULL,
-        orderBy: { id: 'asc' },
-      }),
-      this.prisma.delivery.findMany({
-        where: { courierId, status: { in: [...TAKEN] } },
-        include: FULL,
-        orderBy: { id: 'asc' },
-      }),
-      this.prisma.delivery.findMany({
-        where: {
-          courierId,
-          status: 'CANCELLED',
-          pickedUpAt: { not: null },
-          returnedAt: null,
-        },
-        include: FULL,
-      }),
-      this.prisma.delivery.findMany({
-        where: { courierId, status: 'DELIVERED' },
-        include: FULL,
-        orderBy: { deliveredAt: 'desc' },
-        take: 50,
-      }),
-      this.prisma.delivery.findMany({
-        where: {
-          courierId,
-          status: 'DELIVERED',
-          OR: [{ cashReceivedAt: null }, { payPaidAt: null }],
-        },
-        select: {
-          cashDue: true,
-          pay: true,
-          cashReceivedAt: true,
-          payPaidAt: true,
-        },
-      }),
-    ]);
+    const [offers, active, toReturn, done, cancelled, unsettled] =
+      await Promise.all([
+        this.prisma.delivery.findMany({
+          where: {
+            status: 'PROPOSED',
+            OR: [
+              { courierId },
+              { courierId: null, NOT: { refusedBy: { has: courierId } } },
+            ],
+          },
+          include: FULL,
+          orderBy: { id: 'asc' },
+        }),
+        this.prisma.delivery.findMany({
+          where: { courierId, status: { in: [...TAKEN] } },
+          include: FULL,
+          orderBy: { id: 'asc' },
+        }),
+        this.prisma.delivery.findMany({
+          where: {
+            courierId,
+            status: 'CANCELLED',
+            pickedUpAt: { not: null },
+            returnedAt: null,
+          },
+          include: FULL,
+        }),
+        this.prisma.delivery.findMany({
+          where: { courierId, status: 'DELIVERED' },
+          include: FULL,
+          orderBy: { deliveredAt: 'desc' },
+          take: 50,
+        }),
+        this.prisma.delivery.findMany({
+          where: { courierId, cancelReason: { not: null } },
+          select: {
+            id: true,
+            orderId: true,
+            closedAt: true,
+            pay: true,
+            cancelReason: true,
+            payApproved: true,
+            payNote: true,
+            payPaidAt: true,
+          },
+          orderBy: { closedAt: 'desc' },
+          take: 50,
+        }),
+        this.prisma.delivery.findMany({
+          where: {
+            courierId,
+            OR: [
+              { status: 'DELIVERED', cashReceivedAt: null },
+              { status: 'DELIVERED', payPaidAt: null },
+              { payApproved: true, payPaidAt: null },
+            ],
+          },
+          select: {
+            cashDue: true,
+            pay: true,
+            cashReceivedAt: true,
+            payPaidAt: true,
+          },
+        }),
+      ]);
     const shops = await this.shops([...active, ...toReturn]);
     const sum = (values: (number | null)[]) =>
       values.reduce<number>((total, v) => total + (v ?? 0), 0);
@@ -304,6 +352,7 @@ export class DeliveriesService {
         cash: d.cashDue,
         cashReceived: !!d.cashReceivedAt,
       })),
+      cancelled,
       cashDue: sum(
         unsettled.filter((d) => !d.cashReceivedAt).map((d) => d.cashDue),
       ),
@@ -460,6 +509,23 @@ export class DeliveriesService {
       role: 'courier',
       courierId,
     });
+    return this.mine(courierId);
+  }
+
+  /** Le client n'en veut plus : la commande s'arrête, l'administrateur décide du paiement. */
+  async cancel(id: number, courierId: number, reason: string) {
+    const delivery = await this.own(id, courierId);
+    await this.orders.setStep(
+      delivery.orderId,
+      'CANCELLED',
+      { role: 'courier', courierId },
+      reason,
+    );
+    await this.tellManagers(
+      delivery,
+      `Livraison #${delivery.orderId} annulée par le livreur`,
+      `${delivery.courierName} (${delivery.courierPhone}) : ${reason}${delivery.pickedUpAt ? ' Il doit rapporter le colis.' : ''}`,
+    );
     return this.mine(courierId);
   }
 

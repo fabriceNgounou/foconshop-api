@@ -795,6 +795,12 @@ model Delivery {
   cashReceivedAt DateTime?
   payPaidAt      DateTime?
 
+  /// Le client n'en veut plus : raison écrite par le livreur
+  cancelReason String?
+  /// Payer quand même ? Vide tant que l'administrateur n'a pas décidé
+  payApproved  Boolean?
+  payNote      String?
+
   @@index([orderId])
   @@index([courierId, status])
 }
