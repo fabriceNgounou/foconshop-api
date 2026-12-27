@@ -7,6 +7,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -19,11 +20,11 @@ export class CategoryService {
   private slugify(value: string): string {
     return value
       .toLowerCase()
-      .trim()
+      .replace(/œ/g, 'oe')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^\w\s-]/g, '')
-      .replace(/\s+/g, '-');
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
   }
 
   /* -------------------------------------------------------------------------- */
@@ -49,113 +50,98 @@ export class CategoryService {
     });
   }
 
-  /**
-   * ✅ COMPATIBLE : create() accepte maintenant un parentId optionnel
-   */
-  async create(name: string, parentId?: number) {
-    const slug = this.slugify(name);
-    let level = 1;
-
-    if (parentId) {
-      const parent = await this.prisma.category.findUnique({
-        where: { id: parentId },
-      });
-
-      if (!parent) {
-        throw new NotFoundException('Parent category not found');
-      }
-
-      level = parent.level + 1;
-
-      if (level > this.MAX_LEVEL) {
-        throw new BadRequestException(
-          `Maximum category depth is ${this.MAX_LEVEL} levels`,
-        );
-      }
-    }
-
-    // ✅ Vérifier l'unicité du slug
-    const existing = await this.prisma.category.findFirst({
-      where: {
-        slug,
-        parentId: parentId || null,
-      },
-    });
-
-    if (existing) {
-      throw new BadRequestException(
-        `A category with slug "${slug}" already exists`,
-      );
-    }
+  /** `parentId` vide : un nouveau rayon principal. */
+  async create(rawName: string, parentId?: number | null) {
+    const name = rawName.trim().replace(/\s+/g, ' ');
+    const parent = parentId ? await this.findParent(parentId) : null;
+    const level = (parent?.level ?? 0) + 1;
+    if (level > this.MAX_LEVEL) throw this.tooDeep();
+    await this.checkName(name, parent?.id ?? null);
 
     return this.prisma.category.create({
       data: {
         name,
-        slug,
+        slug: await this.freeSlug(name, parent?.slug),
         level,
-        parentId: parentId || null,
+        parentId: parent?.id ?? null,
       },
     });
   }
 
-  /**
-   * ✅ COMPATIBLE : update() accepte maintenant un parentId optionnel
-   */
-  async update(id: number, name: string, parentId?: number) {
-    const category = await this.prisma.category.findUnique({
-      where: { id },
-    });
+  /** `parentId` absent : la catégorie reste à sa place ; null : elle devient un rayon principal. */
+  async update(id: number, rawName: string, parentId?: number | null) {
+    const category = await this.prisma.category.findUnique({ where: { id } });
+    if (!category) throw new NotFoundException('Catégorie introuvable');
 
-    if (!category) {
-      throw new NotFoundException('Category not found');
-    }
-
-    const slug = this.slugify(name);
+    const name = rawName.trim().replace(/\s+/g, ' ');
+    const newParentId =
+      parentId === undefined ? category.parentId : parentId || null;
     let level = category.level;
-
-    // Si parentId est fourni et différent, recalculer le niveau
-    if (parentId !== undefined && parentId !== category.parentId) {
-      if (parentId) {
-        const newParent = await this.prisma.category.findUnique({
-          where: { id: parentId },
-        });
-
-        if (!newParent) {
-          throw new NotFoundException('New parent category not found');
-        }
-
-        if (parentId === id) {
-          throw new BadRequestException('A category cannot be its own parent');
-        }
-
-        level = newParent.level + 1;
-
-        const maxChildDepth = await this.getMaxChildDepth(id);
-        if (level + maxChildDepth > this.MAX_LEVEL) {
+    if (newParentId !== category.parentId) {
+      const parent = newParentId ? await this.findParent(newParentId) : null;
+      // On remonte jusqu'en haut : une catégorie ne peut pas se contenir elle-même.
+      for (let up = parent; up; ) {
+        if (up.id === id) {
           throw new BadRequestException(
-            `Moving this category would exceed maximum depth of ${this.MAX_LEVEL} levels`,
+            'Une catégorie ne peut pas être rangée dans elle-même',
           );
         }
-      } else {
-        level = 1;
+        up = up.parentId ? await this.findParent(up.parentId) : null;
+      }
+      level = (parent?.level ?? 0) + 1;
+      if (level + (await this.getMaxChildDepth(id)) > this.MAX_LEVEL) {
+        throw this.tooDeep();
       }
     }
+    await this.checkName(name, newParentId, id);
 
     const updated = await this.prisma.category.update({
       where: { id },
-      data: {
-        name,
-        slug,
-        level,
-        parentId: parentId !== undefined ? parentId : category.parentId,
+      data: { name, level, parentId: newParentId },
+    });
+    if (level !== category.level) await this.updateChildrenLevels(id, level);
+    return updated;
+  }
+
+  private async findParent(id: number) {
+    const parent = await this.prisma.category.findUnique({ where: { id } });
+    if (!parent) throw new NotFoundException('Catégorie parente introuvable');
+    return parent;
+  }
+
+  private tooDeep() {
+    return new BadRequestException(
+      `Il y a ${this.MAX_LEVEL} niveaux au maximum : choisissez une catégorie plus haute`,
+    );
+  }
+
+  private async checkName(name: string, parentId: number | null, id?: number) {
+    if (name.length < 2) {
+      throw new BadRequestException('Le nom est trop court');
+    }
+    const twin = await this.prisma.category.findFirst({
+      where: {
+        parentId,
+        name: { equals: name, mode: 'insensitive' },
+        ...(id && { id: { not: id } }),
       },
     });
-
-    if (level !== category.level) {
-      await this.updateChildrenLevels(id, level);
+    if (twin) {
+      throw new ConflictException(`« ${name} » existe déjà à cet endroit`);
     }
+  }
 
-    return updated;
+  /** « Accessoires » peut exister dans plusieurs rayons : le nom du parent les distingue. */
+  private async freeSlug(name: string, parentSlug?: string) {
+    const base = [parentSlug, this.slugify(name) || 'rayon']
+      .filter(Boolean)
+      .join('-');
+    for (let n = 1; ; n++) {
+      const slug = n === 1 ? base : `${base}-${n}`;
+      if (!(await this.prisma.category.findUnique({ where: { slug } }))) {
+        return slug;
+      }
+    }
   }
 
   /** Supprime aussi les sous-catégories. Les produits restent, sans catégorie. */
@@ -169,56 +155,42 @@ export class CategoryService {
   /*                    NOUVELLES MÉTHODES (FONCTIONNALITÉS AVANCÉES)         */
   /* -------------------------------------------------------------------------- */
 
-  /**
-   * ✅ NOUVELLE : Arbre hiérarchique
-   */
-  async findAllTree() {
-    return this.prisma.category.findMany({
-      include: {
-        children: {
-          include: {
-            children: {
-              include: {
-                children: true,
-              },
-            },
-          },
-        },
-        _count: {
-          select: {
-            products: true,
-            vendors: true,
-          },
-        },
-      },
-      where: { parentId: null },
-      orderBy: { name: 'asc' },
+  /** Une seule lecture légère, puis l'arbre se construit en mémoire. */
+  private async findAllLight() {
+    const list = await this.prisma.category.findMany({
+      select: { id: true, name: true, slug: true, level: true, parentId: true },
     });
+    return list.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   }
 
-  /**
-   * ✅ NOUVELLE : Liste plate avec breadcrumb
-   */
-  async findAllFlat() {
-    const categories = await this.prisma.category.findMany({
-      include: {
-        parent: {
-          include: {
-            parent: {
-              include: {
-                parent: true,
-              },
-            },
-          },
-        },
-      },
-      orderBy: [{ level: 'asc' }, { name: 'asc' }],
-    });
+  async findAllTree() {
+    type Node = Awaited<ReturnType<typeof this.findAllLight>>[number] & {
+      children: Node[];
+    };
+    const nodes = new Map<number, Node>(
+      (await this.findAllLight()).map((c) => [c.id, { ...c, children: [] }]),
+    );
+    const roots: Node[] = [];
+    for (const node of nodes.values()) {
+      const parent = node.parentId ? nodes.get(node.parentId) : undefined;
+      (parent?.children ?? roots).push(node);
+    }
+    return roots;
+  }
 
-    return categories.map((cat) => ({
-      ...cat,
-      breadcrumb: this.getBreadcrumb(cat),
-    }));
+  /** Liste simple, avec le chemin complet : « Mode > Vêtements homme > Pantalons ». */
+  async findAllFlat() {
+    const list = await this.findAllLight();
+    const byId = new Map(list.map((c) => [c.id, c]));
+    return list.map((category) => {
+      const path = [category.name];
+      let parent = category.parentId ? byId.get(category.parentId) : undefined;
+      while (parent && path.length < this.MAX_LEVEL) {
+        path.unshift(parent.name);
+        parent = parent.parentId ? byId.get(parent.parentId) : undefined;
+      }
+      return { ...category, breadcrumb: path.join(' > ') };
+    });
   }
 
   /**
@@ -301,17 +273,5 @@ export class CategoryService {
 
       await this.updateChildrenLevels(child.id, newLevel);
     }
-  }
-
-  private getBreadcrumb(category: any): string {
-    const parts: string[] = [];
-    let current = category;
-
-    while (current) {
-      parts.unshift(current.name);
-      current = current.parent;
-    }
-
-    return parts.join(' > ');
   }
 }

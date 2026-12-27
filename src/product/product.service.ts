@@ -25,7 +25,7 @@ const VISIBLE = {
 
 /** Tout ce qu'une fiche affiche, en une seule requête. */
 const CARD_INCLUDE = {
-  category: { select: { id: true, name: true, slug: true } },
+  category: { select: { id: true, name: true, slug: true, parentId: true } },
   vendor: {
     select: { id: true, status: true, businessName: true, city: true },
   },
@@ -277,12 +277,22 @@ export class ProductService {
       return { redirectTo: history.product.slug };
     }
 
+    // « Caméras WiFi » propose aussi les autres caméras de surveillance.
+    const group = product.category?.parentId ?? product.categoryId;
     const similarProducts = await this.withRatings(
       this.prisma.product.findMany({
         where: {
           ...VISIBLE,
           id: { not: product.id },
-          ...(product.categoryId ? { categoryId: product.categoryId } : {}),
+          ...(group && {
+            category: {
+              OR: [
+                { id: group },
+                { parentId: group },
+                { parent: { parentId: group } },
+              ],
+            },
+          }),
         },
         orderBy: { createdAt: 'desc' },
         take: 12,

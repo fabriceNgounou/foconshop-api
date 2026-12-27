@@ -8,6 +8,8 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationService } from '../notifications/notification.service';
 import { NotificationType, OrderStatus } from '@prisma/client';
+import { samePhone } from '../common/phone';
+import { OrderReviewDto } from './dto/order-review.dto';
 
 @Injectable()
 export class ReviewsService {
@@ -15,6 +17,75 @@ export class ReviewsService {
     private prisma: PrismaService,
     private notificationService: NotificationService,
   ) {}
+
+  /* ========================================================================== */
+  /*                       AVIS APRÈS UNE COMMANDE LIVRÉE                       */
+  /* ========================================================================== */
+
+  /** Avec ou sans compte : le numéro de commande et le téléphone prouvent l'achat. */
+  async reviewOrder({
+    orderId,
+    phone,
+    productId,
+    value,
+    comment,
+  }: OrderReviewDto) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: { address: true, items: { where: { productId } } },
+    });
+    if (!order || !samePhone(order.address.phone, phone)) {
+      throw new NotFoundException(
+        'Aucune commande ne correspond à ce numéro et à ce téléphone',
+      );
+    }
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+      include: { vendor: true },
+    });
+    if (!order.items.length || !product) {
+      throw new NotFoundException("Ce produit n'est plus en vente");
+    }
+    if (order.status !== OrderStatus.PAID) {
+      throw new BadRequestException(
+        'Vous pourrez donner votre avis dès la livraison',
+      );
+    }
+
+    const content = comment?.trim() ?? '';
+    const where = { orderId_productId: { orderId, productId } };
+    const author = {
+      orderId,
+      productId,
+      userId: order.userId,
+      // Le prénom seulement : l'avis est public.
+      authorName: order.address.fullName.trim().split(/\s+/)[0],
+    };
+    const known = await this.prisma.rating.findUnique({ where });
+    await this.prisma.$transaction([
+      this.prisma.rating.upsert({
+        where,
+        update: { value },
+        create: { orderId, productId, userId: order.userId, value },
+      }),
+      this.prisma.review.upsert({
+        where,
+        // Changer les étoiles sans réécrire garde le commentaire.
+        update: { value, ...(content && { content }) },
+        create: { ...author, value, content },
+      }),
+    ]);
+
+    if (!known && product.vendor) {
+      await this.notificationService.createNotification({
+        userId: product.vendor.userId,
+        title: 'Nouvel avis client',
+        message: `${author.authorName} donne ${value}/5 à « ${product.title} »${content && ` : ${content.slice(0, 200)}`}`,
+        type: NotificationType.NEW_REVIEW,
+      });
+    }
+    return { value, comment: content };
+  }
 
   /* ========================================================================== */
   /*                            RATING PRODUIT                                  */
@@ -46,6 +117,7 @@ export class ReviewsService {
       where: {
         userId,
         productId,
+        orderId: null,
       },
     });
 
@@ -166,10 +238,7 @@ export class ReviewsService {
 
     // 3. Vérifier si l'utilisateur a déjà noté cette commande
     const existingRating = await this.prisma.rating.findFirst({
-      where: {
-        userId,
-        orderId,
-      },
+      where: { userId, orderId, productId: null },
     });
 
     if (existingRating) {
@@ -290,9 +359,16 @@ export class ReviewsService {
       );
     }
 
-    await this.prisma.review.delete({
-      where: { id: reviewId },
-    });
+    // Les étoiles partent avec l'avis.
+    const { orderId, productId } = review;
+    await this.prisma.$transaction([
+      this.prisma.review.delete({ where: { id: reviewId } }),
+      this.prisma.rating.deleteMany({
+        where: orderId
+          ? { orderId, productId }
+          : { userId: review.userId, productId, orderId: null },
+      }),
+    ]);
 
     return { message: 'Commentaire supprimé avec succès' };
   }
@@ -372,7 +448,7 @@ export class ReviewsService {
 
   async getOrderRating(orderId: number) {
     return this.prisma.rating.findFirst({
-      where: { orderId },
+      where: { orderId, productId: null },
       select: {
         id: true,
         value: true,
@@ -393,8 +469,13 @@ export class ReviewsService {
     }
 
     return this.prisma.review.findMany({
-      where: { productId },
-      include: {
+      where: { productId, content: { not: '' } },
+      select: {
+        id: true,
+        value: true,
+        content: true,
+        authorName: true,
+        createdAt: true,
         user: {
           select: {
             id: true,

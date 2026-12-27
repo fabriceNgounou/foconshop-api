@@ -13,11 +13,21 @@ import {
   ParseIntPipe,
 } from '@nestjs/common';
 import { ReviewsService } from './review.service';
+import { RateLimit, RateLimitGuard } from '../common/rate-limit.guard';
+import { OrderReviewDto } from './dto/order-review.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @Controller('reviews')
 export class ReviewsController {
   constructor(private readonly reviewsService: ReviewsService) {}
+
+  /** Avis d'un client livré, avec ou sans compte. */
+  @UseGuards(RateLimitGuard)
+  @RateLimit(30, 15 * 60)
+  @Post('order')
+  reviewOrder(@Body() dto: OrderReviewDto) {
+    return this.reviewsService.reviewOrder(dto);
+  }
 
   /* ========================================================================== */
   /*                         RATINGS PRODUITS                                   */
@@ -138,10 +148,7 @@ export class ReviewsController {
    */
   @UseGuards(JwtAuthGuard)
   @Delete(':id')
-  deleteReview(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
-  ) {
+  deleteReview(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
     return this.reviewsService.deleteReview(req.user.sub, id);
   }
 

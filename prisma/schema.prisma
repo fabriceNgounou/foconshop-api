@@ -294,10 +294,10 @@ model Promotion {
   productId Int
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
-  type  CouponType
-  value Float
+  type        CouponType
+  value       Float
   // Rabais dès ce nombre d'articles ; 1 = promotion ordinaire
-  minQuantity Int @default(1)
+  minQuantity Int        @default(1)
 
   startAt DateTime
   endAt   DateTime
@@ -406,6 +406,7 @@ model Order {
   shipment       Shipment?
   invoices       Invoice[]
   Ratings        Rating[]
+  reviews        Review[]
 
   createdAt DateTime @default(now())
 
@@ -692,8 +693,8 @@ enum NotificationType {
 model Rating {
   id Int @id @default(autoincrement())
 
-  userId Int
-  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int? // vide : client sans compte
+  user   User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   orderId Int?
   order   Order? @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -707,13 +708,16 @@ model Rating {
   value Int
 
   createdAt DateTime @default(now())
+
+  @@unique([orderId, productId])
+  @@index([productId])
 }
 
 model Review {
   id Int @id @default(autoincrement())
 
-  userId Int
-  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int? // vide : client sans compte
+  user   User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   productId Int?
   product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -721,9 +725,18 @@ model Review {
   vendorId Int?
   vendor   VendorProfile? @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
-  content String
+  // Commande livrée qui donne droit à l'avis
+  orderId Int?
+  order   Order? @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  authorName String?
+  value      Int? // étoiles données avec ce commentaire
+  content    String
 
   createdAt DateTime @default(now())
+
+  @@unique([orderId, productId])
+  @@index([productId])
 }
 
 model ContactMessage {
