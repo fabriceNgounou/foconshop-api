@@ -637,6 +637,57 @@ describe('Suivi de la commande', () => {
     expect(await stock(ids.vendeurRouge)).toBe(5);
   });
 
+  it('donne droit à un avis sans compte, seulement une fois livrée', async () => {
+    const { body: order } = await guestOrder().expect(201);
+    const review = (extra: object = {}) =>
+      as().post('/reviews/order', {
+        orderId: order.id,
+        phone: '074 00 00 00',
+        productId: ids.vendeurProduct,
+        value: 5,
+        comment: ' Très beau sac ',
+        ...extra,
+      });
+    const phone = address.phone;
+    await review().expect(404);
+    await review({ phone }).expect(400);
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { status: 'PAID' },
+    });
+    await review({ phone, productId: ids.rivalProduct }).expect(404);
+    for (const value of [0, 6, 2.5, '5']) {
+      await review({ phone, value }).expect(400);
+    }
+    await review({ phone }).expect(201);
+    // Le client change d'avis : une seule note, le commentaire reste.
+    await review({ phone, value: 4, comment: '' }).expect(201);
+
+    const path = `/reviews/product/${ids.vendeurProduct}`;
+    const { body: reviews } = await as().get(path).expect(200);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({ value: 4, content: 'Très beau sac' });
+    expect(JSON.stringify(reviews)).not.toContain(phone);
+    const card = async () =>
+      (await as().get(`/products/${ids.vendeurProduct}`)).body;
+    expect(await card()).toMatchObject({ rating: 4, reviewCount: 1 });
+    const tracked = await as()
+      .post('/orders/track', { orderId: order.id, phone })
+      .expect(200);
+    expect(tracked.body.items[0]).toMatchObject({
+      productId: ids.vendeurProduct,
+      rating: 4,
+    });
+    const news = (await as('vendeur').get('/notifications')).body.filter(
+      (n: { type: string }) => n.type === 'NEW_REVIEW',
+    );
+    expect(news).toHaveLength(1);
+
+    const all = (await as('admin').get('/admin/reviews').expect(200)).body;
+    await as('admin').delete(`/admin/reviews/${all[0].id}`).expect(200);
+    expect(await card()).toMatchObject({ rating: null, reviewCount: 0 });
+  });
+
   it("n'est plus annulable par le client une fois en route", async () => {
     const { id } = await place();
     await step('vendeur', id, 'IN_TRANSIT').expect(200);
@@ -756,6 +807,44 @@ describe("Pouvoirs de l'administrateur", () => {
       .expect(200);
     await as('client').delete(`/admin/users/${ids.admin}`).expect(200);
     expect(await prisma.product.count({ where: { title: 'Montre' } })).toBe(1);
+  });
+
+  it('ajoute des catégories et sous-catégories à la main', async () => {
+    const add = (name: string, parentId?: number) =>
+      as('admin').post('/categories', { name, parentId });
+    await as('vendeur').post('/categories', { name: 'Pirate' }).expect(403);
+    const { body: clothes } = await add('Homme', ids.category).expect(201);
+    const { body: bags } = await add('Accessoires', ids.category).expect(201);
+    // Le même nom est permis dans un autre rayon, pas deux fois au même endroit.
+    const { body: a } = await add('Accessoires', clothes.id).expect(201);
+    await add(' accessoires ', clothes.id).expect(409);
+    const { body: b } = await add('Ceintures', a.id).expect(201);
+    expect(b.level).toBe(4);
+    await add('Trop bas', b.id).expect(400);
+
+    const flat = (await as().get('/categories/flat').expect(200)).body;
+    expect(flat.map((c: { breadcrumb: string }) => c.breadcrumb)).toContain(
+      'Mode > Homme > Accessoires > Ceintures',
+    );
+    const { body: tree } = await as().get('/categories/tree').expect(200);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].children.map((c: { name: string }) => c.name)).toEqual([
+      'Accessoires',
+      'Homme',
+    ]);
+
+    const move = (id: number, name: string, parentId: number | null) =>
+      as('admin').patch(`/categories/${id}`, { name, parentId });
+    await move(clothes.id, 'Homme', a.id).expect(400);
+    await move(clothes.id, 'Homme', bags.id).expect(400);
+    const { body: root } = await move(clothes.id, 'Pour homme', null);
+    expect(root).toMatchObject({
+      name: 'Pour homme',
+      level: 1,
+      parentId: null,
+    });
+    const moved = await prisma.category.findUnique({ where: { id: b.id } });
+    expect(moved?.level).toBe(3);
   });
 
   it('supprime une catégorie sans perdre les produits', async () => {

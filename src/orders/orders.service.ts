@@ -20,6 +20,7 @@ import {
   VendorStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { samePhone } from '../common/phone';
 import { EmailService } from '../email/email.service';
 import { InvoiceService } from '../invoice/invoice.service';
 import { PromotionService } from '../promotion/promotion.service';
@@ -78,6 +79,8 @@ const ORDER_INCLUDE = {
   payment: true,
   shipment: { include: { events: { orderBy: { createdAt: 'asc' } } } },
   user: { select: { id: true, username: true, email: true, phone: true } },
+  // Étoiles déjà données par le client
+  Ratings: { select: { productId: true, value: true } },
 } satisfies Prisma.OrderInclude;
 
 export type FullOrder = Prisma.OrderGetPayload<{
@@ -126,12 +129,11 @@ export class OrdersService {
 
   /** Suivi sans compte : il faut le numéro de commande ET le téléphone. */
   async track(orderId: number, phone: string) {
-    const digits = (value: string) => value.replace(/\D/g, '').slice(-8);
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: ORDER_INCLUDE,
     });
-    if (!order || digits(order.address.phone) !== digits(phone)) {
+    if (!order || !samePhone(order.address.phone, phone)) {
       throw new NotFoundException(
         'Aucune commande ne correspond à ce numéro et à ce téléphone',
       );
@@ -155,6 +157,10 @@ export class OrdersService {
           date: e.createdAt,
         })) ?? [],
       items: order.items.map((i) => ({
+        // Vide si le produit n'existe plus : on ne peut plus le noter.
+        productId: i.variant?.product.id ?? null,
+        rating:
+          order.Ratings.find((r) => r.productId === i.productId)?.value ?? null,
         name: i.name,
         variantName: i.variantName,
         quantity: i.quantity,

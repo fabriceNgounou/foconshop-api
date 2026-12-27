@@ -214,7 +214,10 @@ export class EmailService {
         'en cours de livraison',
         `Le livreur arrive. Préparez ${money(order.totalAmount - this.paidBefore(order))} et gardez votre téléphone près de vous.`,
       ],
-      DELIVERED: ['livrée', 'Merci pour votre confiance !'],
+      DELIVERED: [
+        'livrée',
+        'Merci pour votre confiance ! Êtes-vous content de votre achat ? Donnez des étoiles et votre avis : cela aide les autres clients et nous aide à nous améliorer.',
+      ],
       CANCELLED: [
         'annulée',
         order.deliveryPaidAt
@@ -228,7 +231,7 @@ export class EmailService {
       `Commande #${order.id} ${label}`,
       layout(
         `Commande #${order.id} ${label}`,
-        `<p>Bonjour ${esc(order.address.fullName)},</p><p>${text}</p>${this.itemsTable(order, step !== 'CANCELLED')}${button(`${this.siteUrl}/suivi?commande=${order.id}`, 'Suivre ma commande')}`,
+        `<p>Bonjour ${esc(order.address.fullName)},</p><p>${text}</p>${this.itemsTable(order, step !== 'CANCELLED')}${button(`${this.siteUrl}/suivi?commande=${order.id}`, step === 'DELIVERED' ? 'Donner mon avis' : 'Suivre ma commande')}`,
       ),
     );
   }
