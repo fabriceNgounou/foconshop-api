@@ -19,6 +19,7 @@ import { CreateOrderDto, QuoteOrderDto } from './dto/create-order-item-dto';
 import {
   toOrderStep,
   TrackOrderDto,
+  UpdateOrderDetailsDto,
   UpdateOrderStatusDto,
 } from './dto/update-order-status.dto';
 
@@ -32,7 +33,7 @@ export class OrdersController {
   @Post('quote')
   @HttpCode(200)
   quote(@Body() dto: QuoteOrderDto) {
-    return this.ordersService.quote(dto.items, dto.city);
+    return this.ordersService.quote(dto.items, dto.place ?? dto.city);
   }
 
   @UseGuards(RateLimitGuard)
@@ -110,6 +111,20 @@ export class OrdersController {
     @Req() req: any,
   ) {
     return this.ordersService.setStep(orderId, toOrderStep(dto.status), {
+      role: 'vendor',
+      vendorId: req.user.vendorId,
+    });
+  }
+
+  /** Frais, jour et lieu convenus par le vendeur avec son client. */
+  @UseGuards(JwtAuthGuard, VendorApprovedGuard)
+  @Patch('vendor/:id')
+  updateDetailsByVendor(
+    @Param('id', ParseIntPipe) orderId: number,
+    @Body() dto: UpdateOrderDetailsDto,
+    @Req() req: any,
+  ) {
+    return this.ordersService.updateDetails(orderId, dto, {
       role: 'vendor',
       vendorId: req.user.vendorId,
     });

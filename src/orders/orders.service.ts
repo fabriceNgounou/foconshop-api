@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -22,6 +23,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { InvoiceService } from '../invoice/invoice.service';
 import { PromotionService } from '../promotion/promotion.service';
+import { deliveryLabel, DeliveryPlan, offerFor } from '../common/delivery';
+import { findPlace, GREATER_LIBREVILLE, isDistrict } from '../common/gabon';
 import { NotificationService } from '../notifications/notification.service';
 import {
   CreateOrderDto,
@@ -81,13 +84,6 @@ export type FullOrder = Prisma.OrderGetPayload<{
   include: typeof ORDER_INCLUDE;
 }>;
 
-const normalizeCity = (city: string) =>
-  city
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -146,6 +142,10 @@ export class OrdersService {
       createdAt: order.createdAt,
       subtotal: order.subtotal,
       deliveryFee: order.deliveryFee,
+      deliveryStart: order.deliveryStart,
+      deliveryEnd: order.deliveryEnd,
+      prepayDelivery: order.prepayDelivery,
+      deliveryPaidAt: order.deliveryPaidAt,
       discountAmount: order.discountAmount + order.loyaltyPointsUsed,
       totalAmount: order.totalAmount,
       shipmentStatus: order.shipment?.status ?? null,
@@ -188,7 +188,9 @@ export class OrdersService {
   /* --------------------------------- PRIX --------------------------------- */
 
   /** Seul calcul de prix de la boutique : le site n'envoie jamais de montant. */
-  async quote(items: CreateOrderItemDto[], city?: string) {
+  async quote(items: CreateOrderItemDto[], placeName?: string) {
+    const place = findPlace(placeName);
+    const now = new Date();
     const quantities = new Map<number, number>();
     for (const { variantId, quantity } of items) {
       quantities.set(variantId, (quantities.get(variantId) ?? 0) + quantity);
@@ -199,6 +201,14 @@ export class OrdersService {
       include: { product: { include: { vendor: true } } },
     });
     const byId = new Map(variants.map((variant) => [variant.id, variant]));
+    // Le rabais compte tous les modèles du même produit.
+    const bought = new Map<number, number>();
+    for (const { id, productId } of variants) {
+      bought.set(
+        productId,
+        (bought.get(productId) ?? 0) + (quantities.get(id) ?? 0),
+      );
+    }
 
     const lines = await Promise.all(
       [...quantities].map(async ([variantId, quantity]) => {
@@ -218,15 +228,24 @@ export class OrdersService {
             this.outOfStock(variant, variant.product),
           );
         }
-        const promo = await this.promotionService.getActivePromotion(
-          variant.productId,
-        );
-        const unitPrice = Math.round(
-          this.promotionService.applyPromotion(variant.price, promo),
-        );
-        const sameCity =
-          !!city && normalizeCity(city) === normalizeCity(vendor.city);
-        return { variant, vendor, quantity, promo, unitPrice, sameCity };
+        const { unitPrice, promotionApplied } =
+          await this.promotionService.priceFor(
+            variant,
+            bought.get(variant.productId)!,
+            now,
+          );
+        const plan = variant.product.delivery as unknown as DeliveryPlan | null;
+        const offer = offerFor(plan, place, now);
+        return {
+          variant,
+          vendor,
+          quantity,
+          unitPrice,
+          promotionApplied,
+          offer,
+          freeFrom:
+            place && isDistrict(place) ? (plan?.freeFrom ?? null) : null,
+        };
       }),
     );
 
@@ -234,15 +253,33 @@ export class OrdersService {
       (sum, l) => sum + l.unitPrice * l.quantity,
       0,
     );
-    // Sans ville, les frais sont fixés au téléphone avec le client.
-    const deliveryFee = city?.trim()
-      ? Math.max(
-          ...lines.map((l) =>
-            l.sameCity
-              ? l.variant.intraCityDeliveryFee
-              : l.variant.interCityDeliveryFee,
-          ),
-        )
+    // Un colis par boutique : l'article le plus cher à livrer fixe ses frais.
+    // Un seul article sans tarif, et tout se décide au téléphone.
+    const spent = new Map<number, number>();
+    for (const { vendor, unitPrice, quantity } of lines) {
+      spent.set(vendor.id, (spent.get(vendor.id) ?? 0) + unitPrice * quantity);
+    }
+    const byShop = new Map<number, number>();
+    for (const { vendor, offer, freeFrom } of lines) {
+      const offered = freeFrom !== null && spent.get(vendor.id)! >= freeFrom;
+      byShop.set(
+        vendor.id,
+        Math.max(byShop.get(vendor.id) ?? 0, offered ? 0 : (offer?.fee ?? 0)),
+      );
+    }
+    const offers = lines.flatMap((l) => l.offer ?? []);
+    const known = offers.length === lines.length;
+    const deliveryFee = known
+      ? [...byShop.values()].reduce((sum, fee) => sum + fee, 0)
+      : null;
+    // « Encore 3 000 FCFA d'achats et la livraison est gratuite »
+    const limits = lines.map((l) => l.freeFrom);
+    const freeDeliveryIn =
+      deliveryFee && byShop.size === 1 && limits.every((l) => l !== null)
+        ? Math.max(...limits) - subtotal
+        : null;
+    const last = known
+      ? offers.reduce((a, b) => (b.start > a.start ? b : a))
       : null;
 
     return {
@@ -254,17 +291,25 @@ export class OrdersService {
         variantName: l.variant.name,
         quantity: l.quantity,
         unitPrice: l.unitPrice,
-        originalUnitPrice: l.promo ? l.variant.price : null,
+        originalUnitPrice: l.promotionApplied ? l.variant.price : null,
         total: l.unitPrice * l.quantity,
-        promotionApplied: !!l.promo,
+        promotionApplied: l.promotionApplied,
       })),
       subtotal,
       deliveryFee,
+      freeDeliveryIn,
       total: subtotal + (deliveryFee ?? 0),
-      deliveryType: lines.every((l) => l.sameCity)
-        ? DeliveryType.INTRA_CITY
-        : DeliveryType.INTER_CITY,
-      deliveryCity: city?.trim() ?? '',
+      deliveryStart: last?.start ?? null,
+      deliveryEnd: last?.end ?? null,
+      place,
+      deliveryType:
+        place && !isDistrict(place)
+          ? DeliveryType.INTER_CITY
+          : DeliveryType.INTRA_CITY,
+      deliveryCity:
+        place && isDistrict(place)
+          ? GREATER_LIBREVILLE
+          : (place ?? placeName?.trim() ?? ''),
       vendorCity: lines[0].vendor.city,
     };
   }
@@ -298,7 +343,30 @@ export class OrdersService {
     dto: CreateOrderDto,
     addressId?: number,
   ) {
-    const quote = await this.quote(dto.items, dto.address.city);
+    const quote = await this.quote(
+      dto.items,
+      dto.address.place || dto.address.city,
+    );
+    // Une promotion peut finir pendant que le client remplit sa commande.
+    if (
+      dto.agreedSubtotal !== undefined &&
+      dto.agreedSubtotal !== quote.subtotal
+    ) {
+      throw new ConflictException(
+        'Le prix vient de changer : vérifiez-le, puis commandez de nouveau',
+      );
+    }
+    // Jamais d'autres frais ni un autre jour que ceux acceptés par le client.
+    const agreed = dto.agreedDelivery;
+    if (
+      agreed &&
+      (agreed.fee !== quote.deliveryFee ||
+        new Date(agreed.start).getTime() !== quote.deliveryStart?.getTime())
+    ) {
+      throw new ConflictException(
+        'Les frais ou le jour de livraison viennent de changer : vérifiez-les, puis commandez de nouveau',
+      );
+    }
 
     const orderId = await this.prisma.$transaction(async (tx) => {
       // Le stock est réservé de façon atomique : deux clients ne peuvent pas
@@ -333,13 +401,16 @@ export class OrdersService {
       const totalAmount = quote.total - discountAmount - loyaltyPointsUsed;
 
       const { fullName, phone, addressLine, city, country } = dto.address;
+      const district = quote.place && isDistrict(quote.place);
       const details = {
         userId,
         fullName,
         phone,
-        addressLine: addressLine ?? '',
-        city: city ?? '',
-        country: country || 'Cameroun',
+        addressLine: [district && quote.place, addressLine]
+          .filter(Boolean)
+          .join(', '),
+        city: quote.place ? quote.deliveryCity : (city ?? ''),
+        country: country || 'Gabon',
       };
       const address = addressId
         ? { id: addressId }
@@ -367,6 +438,9 @@ export class OrdersService {
           deliveryType: quote.deliveryType,
           deliveryCity: quote.deliveryCity,
           vendorCity: quote.vendorCity,
+          deliveryStart: quote.deliveryStart,
+          deliveryEnd: quote.deliveryEnd,
+          prepayDelivery: !!dto.prepayDelivery && !!quote.deliveryFee,
           items: {
             create: quote.items.map((item) => ({
               variantId: item.variantId,
@@ -704,17 +778,75 @@ export class OrdersService {
     }
   }
 
-  /** Frais et adresse complétés par l'administrateur après l'appel. */
-  async updateDetails(orderId: number, dto: UpdateOrderDetailsDto) {
+  /** Frais, jour et adresse complétés après l'appel au client. */
+  async updateDetails(
+    orderId: number,
+    dto: UpdateOrderDetailsDto,
+    actor: OrderActor,
+  ) {
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
-      const order = await tx.order.findUnique({ where: { id: orderId } });
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        include: { items: true },
+      });
       if (!order) throw new NotFoundException('Commande introuvable');
+      this.assertCanAct(order, actor);
       if (
         order.status !== OrderStatus.PENDING &&
         order.status !== OrderStatus.CONFIRMED
       ) {
         throw new BadRequestException('Cette commande est déjà terminée');
+      }
+      const deliveryFee = dto.deliveryFee ?? order.deliveryFee;
+      if (
+        order.deliveryPaidAt &&
+        dto.deliveryPaid !== false &&
+        deliveryFee !== order.deliveryFee
+      ) {
+        throw new BadRequestException(
+          'Le client a déjà payé ces frais de livraison',
+        );
+      }
+      if (dto.deliveryPaid && !deliveryFee) {
+        throw new BadRequestException("Fixez d'abord les frais de livraison");
+      }
+      const start = dto.deliveryStart
+        ? new Date(dto.deliveryStart)
+        : order.deliveryStart;
+      const end = dto.deliveryEnd
+        ? new Date(dto.deliveryEnd)
+        : dto.deliveryStart
+          ? null
+          : order.deliveryEnd;
+      if (start && end && end < start) {
+        throw new BadRequestException(
+          "L'heure de fin doit venir après l'heure de début",
+        );
+      }
+      const moved =
+        start?.getTime() !== order.deliveryStart?.getTime() ||
+        end?.getTime() !== order.deliveryEnd?.getTime();
+      const paidAt =
+        dto.deliveryPaid === undefined
+          ? order.deliveryPaidAt
+          : dto.deliveryPaid
+            ? (order.deliveryPaidAt ?? new Date())
+            : null;
+      const events = [
+        ...(moved && start
+          ? [{ label: `Livraison prévue ${deliveryLabel(start, end)}` }]
+          : []),
+        ...(paidAt && !order.deliveryPaidAt
+          ? [{ label: 'Frais de livraison reçus' }]
+          : []),
+      ];
+      if (events.length) {
+        await tx.shipment.upsert({
+          where: { orderId },
+          create: { orderId, events: { create: events } },
+          update: { events: { create: events } },
+        });
       }
       const totalAmount =
         order.totalAmount -
@@ -743,7 +875,10 @@ export class OrdersService {
       await tx.order.update({
         where: { id: orderId },
         data: {
-          deliveryFee: dto.deliveryFee ?? order.deliveryFee,
+          deliveryFee,
+          deliveryStart: start,
+          deliveryEnd: end,
+          deliveryPaidAt: paidAt,
           totalAmount,
         },
       });
@@ -856,6 +991,9 @@ export class OrdersService {
         name: order.address.fullName,
         email: this.customerEmail(order),
         phone: order.address.phone,
+        place: [order.address.addressLine, order.address.city]
+          .filter(Boolean)
+          .join(', '),
       },
       items: order.items.map((i) => ({
         name: i.variantName ? `${i.name} - ${i.variantName}` : i.name,
@@ -867,6 +1005,10 @@ export class OrdersService {
       subtotal: order.subtotal,
       discount: order.discountAmount + order.loyaltyPointsUsed,
       deliveryFee: order.deliveryFee,
+      deliveryDay: order.deliveryStart
+        ? deliveryLabel(order.deliveryStart, order.deliveryEnd)
+        : null,
+      deliveryPaid: !!order.deliveryPaidAt,
       totalAmount: order.totalAmount,
     });
   }

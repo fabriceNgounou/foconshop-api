@@ -14,23 +14,36 @@ import { UpdatePromotionDto } from './dto/update-promotion.dto';
 export class PromotionService {
   constructor(private prisma: PrismaService) {}
 
-  // Récupère la promotion active pour un produit
-  async getActivePromotion(productId: number) {
-    const now = new Date();
-
-    return this.prisma.promotion.findFirst({
+  /**
+   * Prix du moment, avec la promotion la plus avantageuse pour le client.
+   * `quantity` : nombre d'articles de ce produit, tous modèles confondus.
+   */
+  async priceFor(
+    variant: { productId: number; price: number },
+    quantity: number,
+    now = new Date(),
+  ) {
+    const promotions = await this.prisma.promotion.findMany({
       where: {
-        productId,
+        productId: variant.productId,
+        minQuantity: { lte: quantity },
         startAt: { lte: now },
         endAt: { gte: now },
       },
-      // Même règle que le site : pourcentage d'abord, puis la plus forte.
-      orderBy: [{ type: 'desc' }, { value: 'desc' }],
     });
+    const unitPrice = Math.min(
+      ...[null, ...promotions].map((promo) =>
+        Math.round(this.applyPromotion(variant.price, promo)),
+      ),
+    );
+    return { unitPrice, promotionApplied: unitPrice < variant.price };
   }
 
   // Applique la promotion sur un prix
-  applyPromotion(price: number, promo: any): number {
+  applyPromotion(
+    price: number,
+    promo: { type: CouponType; value: number } | null,
+  ): number {
     if (!promo) return price;
 
     if (promo.type === CouponType.FIXED) {
@@ -59,7 +72,14 @@ export class PromotionService {
   }
 
   private async checkProduct(
-    { productId, type, value, startAt, endAt }: CreatePromotionDto,
+    {
+      productId,
+      type,
+      value,
+      minQuantity = 1,
+      startAt,
+      endAt,
+    }: CreatePromotionDto,
     access: ShopAccess,
   ) {
     const product = await this.prisma.product.findUnique({
@@ -79,6 +99,7 @@ export class PromotionService {
       productId,
       type,
       value,
+      minQuantity,
       startAt: new Date(startAt),
       endAt: new Date(endAt),
     };

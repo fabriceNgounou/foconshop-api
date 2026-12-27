@@ -1,6 +1,8 @@
 import {
+  IsBoolean,
   IsIn,
   IsInt,
+  IsISO8601,
   IsNumber,
   IsOptional,
   IsString,
@@ -59,4 +61,18 @@ export class UpdateOrderDetailsDto {
   @IsString()
   @MaxLength(300)
   addressLine?: string;
+
+  /** Jour et heures convenus avec le client. */
+  @IsOptional()
+  @IsISO8601()
+  deliveryStart?: string;
+
+  @IsOptional()
+  @IsISO8601()
+  deliveryEnd?: string;
+
+  /** Les frais de livraison ont été reçus avant l'envoi. */
+  @IsOptional()
+  @IsBoolean()
+  deliveryPaid?: boolean;
 }

@@ -18,6 +18,7 @@ import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PLACES } from '../common/gabon';
 import { shopAccess } from '../common/shop-access';
 import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
 
@@ -31,6 +32,12 @@ export class ProductController {
   @Get()
   async findAllPublic() {
     return this.productService.findAllPublic();
+  }
+
+  /** Quartiers de Libreville et villes où l'on peut livrer. */
+  @Get('delivery-places')
+  deliveryPlaces() {
+    return PLACES;
   }
 
   /* ===========================

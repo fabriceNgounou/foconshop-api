@@ -64,7 +64,7 @@ export class AdminOrdersController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateOrderDetailsDto,
   ) {
-    return this.ordersService.updateDetails(id, dto);
+    return this.ordersService.updateDetails(id, dto, { role: 'admin' });
   }
 
   @Delete(':id')

@@ -218,6 +218,8 @@ model Product {
   description String?
   isActive    Boolean        @default(true)
   createdAt   DateTime       @default(now())
+  // Frais, jours et heures décidés par le vendeur (DeliveryPlan) ; vide = au téléphone
+  delivery    Json?
 
   variants    ProductVariant[]
   media       Media[]
@@ -244,23 +246,23 @@ model ProductSlugHistory {
 }
 
 model Category {
-  id        Int      @id @default(autoincrement())
-  name      String
-  slug      String   @unique
-  level     Int      @default(1) // ✅ Niveau de profondeur (1-4)
-  
+  id    Int    @id @default(autoincrement())
+  name  String
+  slug  String @unique
+  level Int    @default(1) // ✅ Niveau de profondeur (1-4)
+
   // ✅ Relation hiérarchique
-  parentId  Int?
-  parent    Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
-  children  Category[] @relation("CategoryHierarchy")
-  
+  parentId Int?
+  parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children Category[] @relation("CategoryHierarchy")
+
   // Relations existantes
-  products  Product[]
-  vendors   VendorProfile[]
-  
+  products Product[]
+  vendors  VendorProfile[]
+
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt @default(now())
-  
+  updatedAt DateTime @default(now()) @updatedAt
+
   @@unique([parentId, slug]) // ✅ Slug unique par niveau
   @@index([parentId])
   @@index([level])
@@ -294,6 +296,8 @@ model Promotion {
 
   type  CouponType
   value Float
+  // Rabais dès ce nombre d'articles ; 1 = promotion ordinaire
+  minQuantity Int @default(1)
 
   startAt DateTime
   endAt   DateTime
@@ -387,6 +391,13 @@ model Order {
   deliveryType DeliveryType @default(INTRA_CITY)
   deliveryCity String       @default("")
   vendorCity   String       @default("")
+
+  // Jour et heures annoncés au client
+  deliveryStart  DateTime?
+  deliveryEnd    DateTime?
+  // Le client veut régler les frais avant l'envoi ; date de réception de l'argent
+  prepayDelivery Boolean   @default(false)
+  deliveryPaidAt DateTime?
 
   items          OrderItem[]
   returnRequests ReturnRequest[]
@@ -553,15 +564,15 @@ model CouponUsage {
   userId Int
 
   // ✅ AJOUTS pour analytics admin
-  orderId        Int?   // Lien vers la commande où le coupon a été utilisé
+  orderId        Int? // Lien vers la commande où le coupon a été utilisé
   discountAmount Float? // Montant de réduction effectif en XAF
 
   usedAt    DateTime @default(now())
   createdAt DateTime @default(now())
 
   @@unique([couponId, userId])
-  @@index([orderId]) 
-  @@index([usedAt])  
+  @@index([orderId])
+  @@index([usedAt])
 }
 
 model Referral {

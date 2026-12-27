@@ -44,19 +44,26 @@ export class CartService {
     const items = await Promise.all(
       cart.items.map(async (item) => ({
         ...item,
-        unitPrice: await this.currentPrice(item.productVariant),
+        unitPrice: await this.currentPrice(
+          item.productVariant,
+          // Le rabais compte tous les modèles du même produit.
+          cart.items
+            .filter(
+              (i) =>
+                i.productVariant.productId === item.productVariant.productId,
+            )
+            .reduce((sum, i) => sum + i.quantity, 0),
+        ),
       })),
     );
     return { ...cart, items };
   }
 
-  private async currentPrice(variant: { productId: number; price: number }) {
-    const promo = await this.promotionService.getActivePromotion(
-      variant.productId,
-    );
-    return Math.round(
-      this.promotionService.applyPromotion(variant.price, promo),
-    );
+  private async currentPrice(
+    variant: { productId: number; price: number },
+    quantity: number,
+  ) {
+    return (await this.promotionService.priceFor(variant, quantity)).unitPrice;
   }
 
   async addItem(userId: number, dto: AddToCartDto) {
@@ -72,7 +79,7 @@ export class CartService {
     const existing = cart.items.find((i) => i.variantId === dto.variantId);
     const quantity = (existing?.quantity ?? 0) + dto.quantity;
     this.checkStock(variant.stock, quantity);
-    const unitPrice = await this.currentPrice(variant);
+    const unitPrice = await this.currentPrice(variant, quantity);
     return this.prisma.cartItem.upsert({
       where: { cartId_variantId: key },
       update: { quantity, unitPrice },
@@ -102,7 +109,7 @@ export class CartService {
     }
 
     this.checkStock(item.productVariant.stock, quantity);
-    const finalPrice = await this.currentPrice(item.productVariant);
+    const finalPrice = await this.currentPrice(item.productVariant, quantity);
 
     return this.prisma.cartItem.update({
       where: { id: itemId },
