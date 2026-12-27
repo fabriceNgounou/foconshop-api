@@ -406,7 +406,7 @@ export class OrdersService {
           : 0;
       const totalAmount = quote.total - discountAmount - loyaltyPointsUsed;
 
-      const { fullName, phone, addressLine, city, country } = dto.address;
+      const { fullName, phone, addressLine, city, country, sex } = dto.address;
       const district = quote.place && isDistrict(quote.place);
       const details = {
         userId,
@@ -417,6 +417,7 @@ export class OrdersService {
           .join(', '),
         city: quote.place ? quote.deliveryCity : (city ?? ''),
         country: country || 'Gabon',
+        sex: sex ?? null,
       };
       const address = addressId
         ? { id: addressId }
@@ -869,6 +870,7 @@ export class OrdersService {
             fullName: current.fullName,
             phone: current.phone,
             country: current.country,
+            sex: current.sex,
             city: dto.city?.trim() ?? current.city,
             addressLine: dto.addressLine?.trim() ?? current.addressLine,
           },

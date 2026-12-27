@@ -16,6 +16,7 @@ export class AddressService {
         addressLine: dto.addressLine ?? '',
         city: dto.city ?? '',
         country: dto.country || 'Gabon',
+        sex: dto.sex,
       },
     });
   }
