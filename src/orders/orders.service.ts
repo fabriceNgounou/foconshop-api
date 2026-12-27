@@ -22,6 +22,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { InvoiceService } from '../invoice/invoice.service';
 import { PromotionService } from '../promotion/promotion.service';
+import { isGabon, normalizeCountry } from '../common/country';
 import { NotificationService } from '../notifications/notification.service';
 import {
   CreateOrderDto,
@@ -87,6 +88,22 @@ const normalizeCity = (city: string) =>
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+
+/** Écrites avec le Cameroun comme pays, ces villes n'ont pas le tarif « autre ville ». */
+const GABON_CITIES = new Set([
+  'libreville',
+  'akanda',
+  'owendo',
+  'port-gentil',
+  'port gentil',
+  'franceville',
+  'oyem',
+  'moanda',
+  'mouila',
+  'lambarene',
+  'bitam',
+  'gabon',
+]);
 
 @Injectable()
 export class OrdersService {
@@ -188,7 +205,8 @@ export class OrdersService {
   /* --------------------------------- PRIX --------------------------------- */
 
   /** Seul calcul de prix de la boutique : le site n'envoie jamais de montant. */
-  async quote(items: CreateOrderItemDto[], city?: string) {
+  async quote(items: CreateOrderItemDto[], city?: string, country?: string) {
+    const gabon = isGabon(country);
     const quantities = new Map<number, number>();
     for (const { variantId, quantity } of items) {
       quantities.set(variantId, (quantities.get(variantId) ?? 0) + quantity);
@@ -218,15 +236,23 @@ export class OrdersService {
             this.outOfStock(variant, variant.product),
           );
         }
+        const price = gabon ? variant.priceGabon : variant.price;
+        if (price === null) {
+          throw new BadRequestException(
+            `${variant.product.title} (${variant.name}) n'est pas encore vendu au Gabon`,
+          );
+        }
         const promo = await this.promotionService.getActivePromotion(
           variant.productId,
         );
         const unitPrice = Math.round(
-          this.promotionService.applyPromotion(variant.price, promo),
+          this.promotionService.applyPromotion(price, promo),
         );
         const sameCity =
-          !!city && normalizeCity(city) === normalizeCity(vendor.city);
-        return { variant, vendor, quantity, promo, unitPrice, sameCity };
+          !gabon &&
+          !!city &&
+          normalizeCity(city) === normalizeCity(vendor.city);
+        return { variant, vendor, quantity, promo, price, unitPrice, sameCity };
       }),
     );
 
@@ -234,16 +260,18 @@ export class OrdersService {
       (sum, l) => sum + l.unitPrice * l.quantity,
       0,
     );
-    // Sans ville, les frais sont fixés au téléphone avec le client.
-    const deliveryFee = city?.trim()
-      ? Math.max(
-          ...lines.map((l) =>
-            l.sameCity
-              ? l.variant.intraCityDeliveryFee
-              : l.variant.interCityDeliveryFee,
-          ),
-        )
-      : null;
+    const fees = lines.map((l) => {
+      if (gabon) return l.variant.deliveryFeeGabon;
+      // Sans ville, ou hors du Cameroun, les frais sont fixés au téléphone.
+      if (!city?.trim() || GABON_CITIES.has(normalizeCity(city))) return null;
+      return l.sameCity
+        ? l.variant.intraCityDeliveryFee
+        : l.variant.interCityDeliveryFee;
+    });
+    // Un seul article aux frais inconnus, et tout se décide au téléphone.
+    const known = fees.filter((fee) => fee !== null);
+    const deliveryFee =
+      known.length === fees.length ? Math.max(...known) : null;
 
     return {
       items: lines.map((l) => ({
@@ -254,7 +282,7 @@ export class OrdersService {
         variantName: l.variant.name,
         quantity: l.quantity,
         unitPrice: l.unitPrice,
-        originalUnitPrice: l.promo ? l.variant.price : null,
+        originalUnitPrice: l.promo ? l.price : null,
         total: l.unitPrice * l.quantity,
         promotionApplied: !!l.promo,
       })),
@@ -298,7 +326,11 @@ export class OrdersService {
     dto: CreateOrderDto,
     addressId?: number,
   ) {
-    const quote = await this.quote(dto.items, dto.address.city);
+    const quote = await this.quote(
+      dto.items,
+      dto.address.city,
+      dto.address.country,
+    );
 
     const orderId = await this.prisma.$transaction(async (tx) => {
       // Le stock est réservé de façon atomique : deux clients ne peuvent pas
@@ -339,7 +371,7 @@ export class OrdersService {
         phone,
         addressLine: addressLine ?? '',
         city: city ?? '',
-        country: country || 'Cameroun',
+        country: normalizeCountry(country),
       };
       const address = addressId
         ? { id: addressId }

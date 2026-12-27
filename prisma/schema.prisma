@@ -277,6 +277,10 @@ model ProductVariant {
   media                Media[]
   intraCityDeliveryFee Float   @default(500)
   interCityDeliveryFee Float   @default(1500)
+  // Vide : ce modèle n'est pas vendu au Gabon.
+  priceGabon           Float?
+  // Vide : frais « à confirmer par téléphone » au Gabon.
+  deliveryFeeGabon     Float?
 
   createdAt DateTime @default(now())
 

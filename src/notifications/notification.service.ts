@@ -1,3 +1,4 @@
+import { isGabon } from '../common/country';
 import { Injectable } from '@nestjs/common';
 import { NotificationType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -7,7 +8,7 @@ interface OrderSummary {
   userId: number | null;
   totalAmount: number;
   deliveryFee: number | null;
-  address: { fullName: string; phone: string };
+  address: { fullName: string; phone: string; country: string };
   items: {
     name: string;
     variantName: string | null;
@@ -109,7 +110,7 @@ export class NotificationService {
 
     await this.notifyAdmins({
       title: `Nouvelle commande #${order.id}`,
-      message: `${order.address.fullName} (${order.address.phone}) : ${lines(order.items)}. Total ${Math.round(order.totalAmount)} FCFA${order.deliveryFee === null ? ', livraison à fixer' : ''}.`,
+      message: `${order.address.fullName} (${order.address.phone}${isGabon(order.address.country) ? ', Gabon' : ''}) : ${lines(order.items)}. Total ${Math.round(order.totalAmount)} FCFA${order.deliveryFee === null ? ', livraison à fixer' : ''}.`,
       type: NotificationType.NEW_ORDER_ADMIN,
     });
 

@@ -38,6 +38,8 @@ export class ProductVariantService {
         stock: dto.stock,
         intraCityDeliveryFee: dto.intraCityDeliveryFee ?? 500, // ✅ AJOUT
         interCityDeliveryFee: dto.interCityDeliveryFee ?? 1500, // ✅ AJOUT
+        priceGabon: dto.priceGabon,
+        deliveryFeeGabon: dto.deliveryFeeGabon,
       },
     });
   }

@@ -1,3 +1,4 @@
+import { isGabon } from '../common/country';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
@@ -13,6 +14,7 @@ interface OrderEmail {
     fullName: string;
     phone: string;
     city: string;
+    country: string;
     addressLine: string;
   };
   items: {
@@ -165,8 +167,10 @@ export class EmailService {
 
   /** `isAdmin` : seul l'administrateur voit le total de toute la commande. */
   sendNewOrderAlert(email: string, order: OrderEmail, isAdmin: boolean) {
-    const { fullName, phone, city, addressLine } = order.address;
-    const place = [addressLine, city].filter(Boolean).join(', ');
+    const { fullName, phone, city, country, addressLine } = order.address;
+    const place = [addressLine, city, isGabon(country) && 'Gabon']
+      .filter(Boolean)
+      .join(', ');
     return this.send(
       email,
       `Nouvelle commande #${order.id}`,
