@@ -1507,3 +1507,79 @@ describe('Livreurs', () => {
     expect((await as('rival').get('/orders/me')).body).toHaveLength(0);
   });
 });
+
+describe('Compte client', () => {
+  const signup = {
+    username: 'Awa Ndong',
+    email: 'awa@test.local',
+    phone: '+24177000000',
+    password: 'Secret-123',
+  };
+  const open = async (more: object = {}) => {
+    await as()
+      .post('/auth/register/initiate', { ...signup, ...more })
+      .expect(201);
+    const { otpCode } = await prisma.pendingRegistration.findUniqueOrThrow({
+      where: { email: signup.email },
+    });
+    return (
+      await as()
+        .post('/auth/register/verify', { email: signup.email, otpCode })
+        .expect(201)
+    ).body;
+  };
+  const withKey = (key: string, url: string) =>
+    request(app.getHttpServer()).get(url).set('Authorization', `Bearer ${key}`);
+
+  beforeEach(() => prisma.pendingRegistration.deleteMany());
+
+  it("connecte vraiment le client dès l'inscription et garde ses réponses", async () => {
+    const about = { place: 'Glass', sex: 'F', ageRange: '25-29' };
+    const { access_token, user } = await open(about);
+    expect(user).toMatchObject(about);
+    expect(user).not.toHaveProperty('password');
+    const me = await withKey(access_token, '/auth/me').expect(200);
+    expect(me.body).toMatchObject({ ...about, phone: signup.phone });
+    await withKey(access_token, '/orders/me').expect(200);
+    const users = (await as('admin').get('/admin/users').expect(200)).body;
+    expect(
+      users.find((u: { email: string }) => u.email === signup.email),
+    ).toMatchObject(about);
+  });
+
+  it('accepte une inscription sans ces réponses et refuse les fausses', async () => {
+    await as()
+      .post('/auth/register/initiate', { ...signup, ageRange: '26' })
+      .expect(400);
+    await as()
+      .post('/auth/register/initiate', { ...signup, sex: 'X' })
+      .expect(400);
+    const { user } = await open();
+    expect(user).toMatchObject({ place: null, sex: null, ageRange: null });
+    // Adresse ou téléphone déjà pris : dit tout de suite, pas après le code.
+    await as().post('/auth/register/initiate', signup).expect(409);
+    await as()
+      .post('/auth/register/initiate', { ...signup, email: 'b@test.local' })
+      .expect(409);
+  });
+
+  it('laisse chacun modifier ses propres réponses, et rien d’autre', async () => {
+    await as().patch('/auth/me', { place: 'Glass' }).expect(401);
+    await as('client')
+      .patch('/auth/me', { place: ' Glass ', ageRange: '30-34' })
+      .expect(200);
+    await as('client').patch('/auth/me', { ageRange: null }).expect(200);
+    const me = (await as('client').get('/auth/me')).body;
+    expect(me).toMatchObject({ place: 'Glass', ageRange: null, sex: null });
+    await as('client').patch('/auth/me', { role: 'ADMIN' }).expect(400);
+  });
+
+  it('refuse une connexion expirée sans créer de commande', async () => {
+    await request(app.getHttpServer())
+      .post('/orders/authenticated')
+      .set('Authorization', 'Bearer vieille-cle')
+      .send({ address, items: [] })
+      .expect(401);
+    expect(await prisma.order.count()).toBe(0);
+  });
+});

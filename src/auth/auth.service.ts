@@ -1,10 +1,12 @@
 import {
+  ConflictException,
   Injectable,
   BadRequestException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { InitiateRegisterDto } from './dto/initiate-register.dto';
+import { ProfileDto } from './dto/profile.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import * as bcrypt from 'bcrypt';
 import { randomInt } from 'crypto';
@@ -103,7 +105,14 @@ export class AuthService {
       where: { email: dto.email },
     });
     if (existingUser) {
-      throw new BadRequestException('Email already in use');
+      throw new ConflictException('Email already in use');
+    }
+    // Sinon le refus n'arriverait qu'après le code, sans explication.
+    if (
+      dto.phone &&
+      (await this.prisma.user.findUnique({ where: { phone: dto.phone } }))
+    ) {
+      throw new ConflictException('Phone already in use');
     }
 
     // Générer l'OTP
@@ -125,6 +134,9 @@ export class AuthService {
         username: dto.username,
         phone: dto.phone,
         password: hashedPassword,
+        place: dto.place,
+        sex: dto.sex,
+        ageRange: dto.ageRange,
         otpCode,
         otpExpiry,
       },
@@ -183,12 +195,19 @@ export class AuthService {
         email: pending.email,
         phone: pending.phone,
         password: pending.password, // Déjà hashé
+        place: pending.place,
+        sex: pending.sex,
+        ageRange: pending.ageRange,
       },
       select: {
         id: true,
         username: true,
         email: true,
+        phone: true,
         role: true,
+        place: true,
+        sex: true,
+        ageRange: true,
         createdAt: true,
       },
     });
@@ -217,8 +236,24 @@ export class AuthService {
 
     return { 
       message: 'Account created successfully',
-      user 
+      // Sans cette clé, le client semble connecté mais chaque demande est refusée.
+      access_token: this.jwtService.sign({
+        sub: user.id,
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        vendorId: null,
+      }),
+      user,
     };
+  }
+
+  updateProfile(userId: number, dto: ProfileDto) {
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { place: dto.place, sex: dto.sex, ageRange: dto.ageRange },
+      select: { place: true, sex: true, ageRange: true },
+    });
   }
 
   /**
@@ -306,6 +341,10 @@ export class AuthService {
       email: user.email,
       role: user.role,
       vendorId,
+      phone: user.phone,
+      place: user.place,
+      sex: user.sex,
+      ageRange: user.ageRange,
       courierStatus: user.courier?.status ?? null,
     },
   };

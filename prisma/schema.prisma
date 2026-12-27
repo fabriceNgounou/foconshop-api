@@ -109,6 +109,10 @@ model User {
   phone     String?  @unique
   password  String
   role      Role     @default(CLIENT)
+  /// Facultatifs : quartier ou ville, « F » ou « H », tranche de 5 ans
+  place     String?
+  sex       String?
+  ageRange  String?
   createdAt DateTime @default(now())
 
   vendor   VendorProfile[]
@@ -141,6 +145,9 @@ model PendingRegistration {
   password  String
   otpCode   String
   otpExpiry DateTime
+  place     String?
+  sex       String?
+  ageRange  String?
   attempts  Int      @default(0) // essais du code, voir MAX_OTP_ATTEMPTS
   createdAt DateTime @default(now())
 

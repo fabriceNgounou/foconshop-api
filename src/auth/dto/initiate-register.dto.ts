@@ -1,6 +1,7 @@
 import { IsEmail, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
+import { ProfileDto } from './profile.dto';
 
-export class InitiateRegisterDto {
+export class InitiateRegisterDto extends ProfileDto {
   @IsString()
   @IsNotEmpty()
   username: string;

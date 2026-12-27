@@ -96,7 +96,7 @@ describe('Limite des essais de code', () => {
     };
     service = new AuthService(
       prisma as any,
-      {} as any,
+      { sign: () => 'cle' } as any,
       { addPoints: jest.fn() } as any,
       email as any,
     );
