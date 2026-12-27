@@ -36,10 +36,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           take: 1,
           select: { id: true },
         },
+        courier: { select: { id: true, status: true } },
       },
     });
     if (!user) throw new UnauthorizedException();
-    const { vendor, ...account } = user;
-    return { ...account, sub: user.id, vendorId: vendor[0]?.id ?? null };
+    const { vendor, courier, ...account } = user;
+    return {
+      ...account,
+      sub: user.id,
+      vendorId: vendor[0]?.id ?? null,
+      courierStatus: courier?.status ?? null,
+      // Vide tant que l'administrateur n'a pas validé, ou s'il a suspendu.
+      courierId: courier?.status === 'APPROVED' ? courier.id : null,
+    };
   }
 }

@@ -100,6 +100,22 @@ export class NotificationService {
     await this.createNotification({ ...data, userId: vendor.userId });
   }
 
+  async notifyCourier(
+    courierId: number,
+    data: { title: string; message: string },
+  ) {
+    const courier = await this.prisma.courierProfile.findUnique({
+      where: { id: courierId },
+      select: { userId: true },
+    });
+    if (!courier) return;
+    await this.createNotification({
+      ...data,
+      userId: courier.userId,
+      type: NotificationType.COURIER,
+    });
+  }
+
   async notifyNewOrder(order: OrderSummary) {
     if (order.userId) {
       await this.createNotification({
@@ -146,13 +162,15 @@ export class NotificationService {
     }
   }
 
-  async notifyOrderStep(order: OrderSummary, step: string) {
+  async notifyOrderStep(order: OrderSummary, step: string, extra = '') {
     const { type, title, text } = STEPS[step];
     if (order.userId) {
       await this.createNotification({
         userId: order.userId,
         title,
-        message: `Votre commande #${order.id} ${text}`,
+        message: [`Votre commande #${order.id} ${text}`, extra]
+          .filter(Boolean)
+          .join(' '),
         type,
       });
     }

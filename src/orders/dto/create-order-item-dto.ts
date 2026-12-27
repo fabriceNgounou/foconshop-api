@@ -5,17 +5,20 @@ import {
   IsArray,
   IsBoolean,
   IsEmail,
+  IsIn,
   IsInt,
   IsISO8601,
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { WISHED_TIMES } from '../../common/delivery';
 import { CreateGuestAddressDto } from './create-address.dto';
 
 export class CreateOrderItemDto {
@@ -105,4 +108,22 @@ export class CreateOrderDto {
   @IsOptional()
   @IsBoolean()
   prepayDelivery?: boolean;
+
+  /** Jour souhaité par le client, « 2026-12-29 » : à confirmer au téléphone. */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Jour de livraison invalide' })
+  @IsISO8601({ strict: true }, { message: 'Jour de livraison invalide' })
+  wishedDay?: string;
+
+  @IsOptional()
+  @IsIn(Object.keys(WISHED_TIMES))
+  wishedTime?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(500)
+  note?: string;
 }

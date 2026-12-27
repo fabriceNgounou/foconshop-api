@@ -16,6 +16,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
 import { RateLimit, RateLimitGuard } from '../common/rate-limit.guard';
 import { CreateOrderDto, QuoteOrderDto } from './dto/create-order-item-dto';
+import { ClaimOrdersDto } from './dto/claim-orders.dto';
 import {
   toOrderStep,
   TrackOrderDto,
@@ -48,7 +49,7 @@ export class OrdersController {
   @Post('track')
   @HttpCode(200)
   track(@Body() dto: TrackOrderDto) {
-    return this.ordersService.track(dto.orderId, dto.phone);
+    return this.ordersService.track(dto.orderId, dto.phone, dto.key);
   }
 
   /* ========================= CLIENT ========================= */
@@ -57,6 +58,14 @@ export class OrdersController {
   @Post('authenticated')
   createAuthenticatedOrder(@Req() req: any, @Body() dto: CreateOrderDto) {
     return this.ordersService.createAuthenticatedUserOrder(req.user.sub, dto);
+  }
+
+  /** Commandes passées sans compte sur ce téléphone, ajoutées au compte. */
+  @UseGuards(JwtAuthGuard)
+  @Post('claim')
+  @HttpCode(200)
+  claim(@Req() req: any, @Body() dto: ClaimOrdersDto) {
+    return this.ordersService.claim(req.user.sub, dto.orders);
   }
 
   @UseGuards(JwtAuthGuard)

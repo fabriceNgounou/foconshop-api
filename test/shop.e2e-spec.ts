@@ -6,7 +6,8 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PrismaClient, Role } from '@prisma/client';
-import { existsSync, mkdtempSync, writeFileSync } from 'fs';
+import { claimKey } from '../src/orders/claim-key';
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import request = require('supertest');
@@ -200,6 +201,9 @@ describe('Commande à la livraison', () => {
     ['sans téléphone', { address: { fullName: 'Awa' } }],
     ['avec un faux téléphone', { address: { fullName: 'Awa', phone: '12' } }],
     ['avec un sexe inconnu', { address: { ...address, sex: 'X' } }],
+    ['avec un jour impossible', { wishedDay: '2027-02-31' }],
+    ['avec un moment inconnu', { wishedTime: 'minuit' }],
+    ['avec un message trop long', { note: 'a'.repeat(501) }],
     ['avec un panier vide', { items: [] }],
     ['avec un prix envoyé par le client', { totalAmount: 1 }],
   ])('est refusée %s', async (_, extra) => {
@@ -219,6 +223,37 @@ describe('Commande à la livraison', () => {
       .patch(`/admin/orders/${body.id}`, { city: 'Oyem' })
       .expect(200);
     expect(changed.body.address).toMatchObject({ sex: 'F', city: 'Oyem' });
+  });
+
+  it('garde le jour souhaité et le message, facultatifs', async () => {
+    const without = await guestOrder().expect(201);
+    expect(without.body).toMatchObject({
+      wishedDay: null,
+      wishedTime: null,
+      note: null,
+    });
+    await settle();
+    mails.length = 0;
+    const { body } = await guestOrder(
+      {
+        guestEmail: 'awa@test.local',
+        wishedDay: '2027-01-05',
+        wishedTime: 'matin',
+        note: '  Appelez avant <b>',
+      },
+      ids.vendeurNoir,
+    ).expect(201);
+    expect(body).toMatchObject({
+      wishedDay: '2027-01-05',
+      wishedTime: 'matin',
+      note: 'Appelez avant <b>',
+    });
+    await settle();
+    expect(mails.map((m) => m.to)).toContain('awa@test.local');
+    for (const mail of mails) {
+      expect(mail.html).toContain('mardi 5 janvier, le matin');
+      expect(mail.html).toContain('Appelez avant &lt;b&gt;');
+    }
   });
 
   it('envoie le bon de commande par e-mail', async () => {
@@ -482,6 +517,32 @@ describe('Livraison décidée par le vendeur', () => {
     // Changer le nom seul garde la livraison.
     await as('vendeur').patch(url, { title: 'Sac neuf' }).expect(200);
     expect((await quote('London')).deliveryFee).toBe(1000);
+  });
+
+  it('n’annonce pas un jour quand le client en souhaite un autre', async () => {
+    await setPlan();
+    const { deliveryFee: fee, deliveryStart: start } = await quote('London');
+    const agreedDelivery = { fee, start };
+    const same = await at('London', {
+      agreedDelivery,
+      wishedDay: start.slice(0, 10),
+      wishedTime: 'soir',
+    }).expect(201);
+    expect(same.body.deliveryStart).toBe(start);
+    const other = await at('London', {
+      agreedDelivery,
+      wishedDay: '2099-01-05',
+    }).expect(201);
+    expect(other.body).toMatchObject({
+      deliveryFee: 1000,
+      deliveryStart: null,
+      deliveryEnd: null,
+      wishedDay: '2099-01-05',
+    });
+    const tracked = await as()
+      .post('/orders/track', { orderId: other.body.id, phone: '690112233' })
+      .expect(200);
+    expect(tracked.body.wishedDay).toBe('2099-01-05');
   });
 
   it('garde le jour, les frais et le lieu acceptés par le client', async () => {
@@ -1050,4 +1111,399 @@ it('bloque les essais de mot de passe répétés', async () => {
   for (let i = 0; i < 12; i++) codes.push((await login()).status);
   expect(codes.slice(0, 10)).toEqual(Array(10).fill(401));
   expect(codes.slice(10)).toEqual([429, 429]);
+});
+
+describe('Livreurs', () => {
+  const company = {
+    companyName: 'FoconShop',
+    companyRep: 'Fabrice Essai',
+    companyAddress: 'Libreville',
+    defaultPay: 1500,
+  };
+  const dossier = {
+    fullName: 'Jean Moussavou',
+    phone: '074 55 66 77',
+    birthDate: '1998-04-21',
+    address: 'Nzeng Ayong, Libreville',
+    vehicle: 'Moto',
+    plate: 'AB-123',
+    emergencyName: 'Marie',
+    emergencyPhone: '066 11 22 33',
+    idType: 'Passeport',
+    idNumber: 'PA12345',
+    accepted: 'oui',
+    signature: `data:image/png;base64,${PNG.toString('base64')}`,
+  };
+  const link = async () => {
+    await as('admin').put('/admin/couriers/settings', company).expect(200);
+    const { body } = await as('admin').post('/admin/couriers/link').expect(200);
+    return body.settings.inviteCode as string;
+  };
+  const apply = async (
+    who: string,
+    code: string,
+    extra: Record<string, string> = {},
+    files = ['idDocument', 'photo'],
+  ) => {
+    const invite = await as().get(`/couriers/invite/${code}`);
+    const req = as(who).post('/couriers/apply');
+    const fields = {
+      ...dossier,
+      code,
+      contractVersion: invite.body.version ?? 'x',
+      ...extra,
+    };
+    for (const [k, v] of Object.entries(fields)) void req.field(k, v);
+    for (const f of files)
+      void req.attach(f, PNG, {
+        filename: `${f}.png`,
+        contentType: 'image/png',
+      });
+    return req;
+  };
+  const overview = async () =>
+    (await as('admin').get('/admin/couriers').expect(200)).body;
+  /** Un livreur validé. */
+  const hire = async (who: string, code: string, extra = {}) => {
+    const sent = await apply(who, code, extra);
+    expect(sent.status).toBe(201);
+    const courier = (await overview()).couriers.find(
+      (c: { userId: number }) => c.userId === ids[who],
+    );
+    await as('admin')
+      .patch(`/admin/couriers/${courier.id}/status`, { status: 'APPROVED' })
+      .expect(200);
+    return courier.id as number;
+  };
+  const confirmed = async (extra = {}) => {
+    const { body } = await guestOrder({
+      address: { ...address, place: 'London', addressLine: 'Portail bleu' },
+      note: 'Sonnez deux fois',
+      ...extra,
+    }).expect(201);
+    await as('admin')
+      .patch(`/admin/orders/${body.id}/status`, { status: 'CONFIRMED' })
+      .expect(200);
+    return body.id as number;
+  };
+  const tasks = async (who: string) =>
+    (await as(who).get('/couriers/deliveries').expect(200)).body;
+  const track = async (orderId: number, key?: string) =>
+    (
+      await as()
+        .post('/orders/track', { orderId, phone: address.phone, key })
+        .expect(200)
+    ).body;
+  const kycFiles = () => {
+    const dir = join(uploads, 'kyc');
+    return existsSync(dir) ? readdirSync(dir).length : 0;
+  };
+
+  beforeEach(() => prisma.courierSettings.deleteMany().then(() => undefined));
+
+  it('réserve le lien à l’administrateur et coupe l’ancien', async () => {
+    await as('client').get('/admin/couriers').expect(403);
+    await as('vendeur').post('/admin/couriers/link').expect(403);
+    await as('admin').post('/admin/couriers/link').expect(400);
+    const first = await link();
+    await as().get(`/couriers/invite/${first}`).expect(200);
+    const second = await link();
+    expect(second).not.toBe(first);
+    await as().get(`/couriers/invite/${first}`).expect(404);
+    expect((await apply('client', first)).status).toBe(404);
+  });
+
+  it('exige un dossier complet et ne garde aucun fichier refusé', async () => {
+    const code = await link();
+    const before = kycFiles();
+    for (const [extra, files] of [
+      [{ birthDate: '2015-01-01' }],
+      [{ birthDate: '1998-02-31' }],
+      [{ fullName: 'Jean' }],
+      [{ accepted: 'non' }],
+      [{ signature: 'data:image/png;base64,AAAA' }],
+      [{ status: 'APPROVED' }],
+      [{}, ['photo']],
+      [{}, ['idDocument']],
+    ] as [Record<string, string>, string[]?][]) {
+      expect((await apply('client', code, extra, files)).status).toBe(400);
+    }
+    const old = await apply('client', code, { contractVersion: 'ancien' });
+    expect(old.status).toBe(409);
+    await as().post('/couriers/apply', {}).expect(401);
+    expect(await prisma.courierProfile.count()).toBe(0);
+    expect(kycFiles()).toBe(before);
+  });
+
+  it('attend la validation de l’administrateur, avec les pièces protégées', async () => {
+    const code = await link();
+    expect((await apply('client', code)).status).toBe(201);
+    await as('client').get('/couriers/deliveries').expect(403);
+    const { couriers } = await overview();
+    expect(couriers[0]).toMatchObject({
+      status: 'PENDING',
+      idNumber: 'PA12345',
+    });
+    expect(couriers[0]).not.toHaveProperty('signature');
+    await as().get(couriers[0].idUrl).expect(200);
+    await as().get(couriers[0].idUrl.split('?')[0]).expect(403);
+    await as('vendeur')
+      .patch(`/admin/couriers/${couriers[0].id}/status`, { status: 'APPROVED' })
+      .expect(403);
+    await as('rival')
+      .get(`/admin/couriers/${couriers[0].id}/contract`)
+      .expect(403);
+    const pdf = await as('client').get('/couriers/me/contract').expect(200);
+    expect(pdf.headers['content-type']).toContain('pdf');
+    // Un dossier renvoyé remplace l'ancien, fichiers compris.
+    const before = kycFiles();
+    expect((await apply('client', code)).status).toBe(201);
+    expect(kycFiles()).toBe(before);
+    await as('admin')
+      .patch(`/admin/couriers/${couriers[0].id}/status`, { status: 'APPROVED' })
+      .expect(200);
+    await as('client').get('/couriers/deliveries').expect(200);
+    expect((await apply('client', code)).status).toBe(400);
+    expect((await as('client').get('/auth/me')).body.courierStatus).toBe(
+      'APPROVED',
+    );
+  });
+
+  it('va de la proposition à l’argent remis, visible par tous', async () => {
+    const id = await hire('client', await link());
+    const orderId = await confirmed();
+    await as('vendeur')
+      .post(`/vendor-deliveries/orders/${orderId}`, {})
+      .expect(200);
+    let list = await tasks('client');
+    expect(list.offers).toHaveLength(1);
+    expect(list.offers[0]).toMatchObject({
+      pay: 1500,
+      place: 'London, Grand Libreville',
+    });
+    // Rien qui identifie le client avant l'accord du livreur.
+    const offer = JSON.stringify(list.offers);
+    for (const secret of ['Awa', '690', 'Portail', 'Sonnez'])
+      expect(offer).not.toContain(secret);
+    const d = list.offers[0].id;
+
+    await as('client').post(`/couriers/deliveries/${d}/pickup`).expect(404);
+    list = (
+      await as('client').post(`/couriers/deliveries/${d}/accept`).expect(200)
+    ).body;
+    expect(list.active[0]).toMatchObject({
+      customer: 'Awa',
+      phone: address.phone,
+      address: 'London, Portail bleu, Grand Libreville',
+      note: 'Sonnez deux fois',
+    });
+    expect(JSON.stringify(list)).not.toContain('code"');
+    await as('client').post(`/couriers/deliveries/${d}/depart`).expect(400);
+    await as('client').post(`/couriers/deliveries/${d}/pickup`).expect(200);
+    expect(await track(orderId)).toMatchObject({
+      shipmentStatus: 'IN_TRANSIT',
+    });
+    await as('client')
+      .post(`/couriers/deliveries/${d}/deliver`, { code: '1234' })
+      .expect(400);
+    await as('client').post(`/couriers/deliveries/${d}/depart`).expect(200);
+
+    const seen = await track(orderId);
+    expect(seen.shipmentStatus).toBe('OUT_FOR_DELIVERY');
+    // Le livreur a ce numéro et ce téléphone : ils ne lui donnent pas le code.
+    expect(seen.courier).toEqual({
+      name: 'Jean',
+      phone: dossier.phone,
+      code: null,
+    });
+    expect((await track(orderId, '0'.repeat(64))).courier.code).toBeNull();
+    const code = (await track(orderId, claimKey(orderId))).courier.code;
+    expect(code).toMatch(/^\d{4}$/);
+    expect(seen.tracking.map((t: { label: string }) => t.label)).toEqual(
+      expect.arrayContaining(['Colis récupéré par Jean', 'En route avec Jean']),
+    );
+    // Le vendeur voit le livreur, mais ni le code ni un raccourci.
+    const sold = (await as('vendeur').get('/orders/vendor/my-orders')).body[0];
+    expect(sold.deliveries[0]).toMatchObject({
+      status: 'ON_THE_WAY',
+      courierName: 'Jean Moussavou',
+    });
+    expect(JSON.stringify(sold)).not.toContain(`"${code}"`);
+    await as('vendeur')
+      .patch(`/orders/vendor/${orderId}/status`, { status: 'DELIVERED' })
+      .expect(403);
+    await as('vendeur')
+      .delete(`/vendor-deliveries/orders/${orderId}`)
+      .expect(403);
+
+    const wrong = code === '1111' ? '2222' : '1111';
+    const bad = await as('client')
+      .post(`/couriers/deliveries/${d}/deliver`, { code: wrong })
+      .expect(400);
+    expect(bad.body.message).toContain('Encore 4');
+    list = (
+      await as('client')
+        .post(`/couriers/deliveries/${d}/deliver`, { code })
+        .expect(200)
+    ).body;
+    const { totalAmount, status } = await prisma.order.findUniqueOrThrow({
+      where: { id: orderId },
+    });
+    expect(status).toBe('PAID');
+    expect(list).toMatchObject({
+      active: [],
+      cashDue: totalAmount,
+      payDue: 1500,
+    });
+    expect((await track(orderId)).courier).toBeNull();
+    expect(JSON.stringify(list.done)).not.toContain('Awa');
+
+    // Ni le livreur ni la commande ne disparaissent avant le règlement.
+    await as('admin').delete(`/admin/couriers/${id}`).expect(400);
+    await as('admin').delete(`/admin/orders/${orderId}`).expect(400);
+    await as('admin').delete(`/admin/users/${ids.client}`).expect(400);
+    await as('client')
+      .post(`/admin/couriers/${id}/settle`, { what: 'cash', ids: [d] })
+      .expect(403);
+    await as('admin')
+      .post(`/admin/couriers/${id}/settle`, { what: 'cash', ids: [d] })
+      .expect(200);
+    expect(await tasks('client')).toMatchObject({ cashDue: 0, payDue: 1500 });
+    await as('admin')
+      .post(`/admin/couriers/${id}/settle`, { what: 'pay', ids: [d] })
+      .expect(200);
+    const before = kycFiles();
+    await as('admin').delete(`/admin/couriers/${id}`).expect(200);
+    expect(kycFiles()).toBe(before - 2);
+    await as('client').get('/couriers/deliveries').expect(403);
+    expect(await prisma.delivery.findFirst()).toMatchObject({
+      courierId: null,
+      courierName: 'Jean Moussavou',
+    });
+  });
+
+  it('bloque le code après cinq essais ; l’administrateur peut confirmer', async () => {
+    await hire('client', await link());
+    const orderId = await confirmed();
+    await as('admin').post(`/admin/couriers/orders/${orderId}`, {}).expect(200);
+    const d = (await tasks('client')).offers[0].id;
+    for (const step of ['accept', 'pickup', 'depart'])
+      await as('client').post(`/couriers/deliveries/${d}/${step}`).expect(200);
+    const { code } = (await track(orderId, claimKey(orderId))).courier;
+    const wrong = code === '1111' ? '2222' : '1111';
+    for (let i = 0; i < 5; i++)
+      await as('client')
+        .post(`/couriers/deliveries/${d}/deliver`, { code: wrong })
+        .expect(400);
+    await as('client')
+      .post(`/couriers/deliveries/${d}/deliver`, { code })
+      .expect(403);
+    await as('admin')
+      .patch(`/admin/orders/${orderId}/status`, { status: 'DELIVERED' })
+      .expect(200);
+    expect((await tasks('client')).cashDue).toBeGreaterThan(0);
+  });
+
+  it('donne une offre ouverte au premier seulement', async () => {
+    const code = await link();
+    const first = await hire('client', code);
+    await hire('rival', code, { fullName: 'Paul Ondo' });
+    const orderId = await confirmed();
+    await as('admin')
+      .post(`/admin/couriers/orders/${orderId}`, { pay: 2000 })
+      .expect(200);
+    const d = (await tasks('client')).offers[0].id;
+    const results = await Promise.all([
+      as('client').post(`/couriers/deliveries/${d}/accept`),
+      as('rival').post(`/couriers/deliveries/${d}/accept`),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
+    const winner = results[0].status === 200 ? 'client' : 'rival';
+    const loser = winner === 'client' ? 'rival' : 'client';
+    expect((await tasks(loser)).offers).toHaveLength(0);
+    await as(loser).post(`/couriers/deliveries/${d}/pickup`).expect(404);
+    await as('admin')
+      .post(`/admin/couriers/orders/${orderId}`, { courierId: first })
+      .expect(400);
+
+    // Colis repris en route : il doit revenir avant une nouvelle proposition.
+    await as(winner).post(`/couriers/deliveries/${d}/pickup`).expect(200);
+    await as(winner)
+      .post(`/couriers/deliveries/${d}/problem`, { text: 'Client absent' })
+      .expect(200);
+    await as('admin').delete(`/admin/couriers/orders/${orderId}`).expect(200);
+    expect((await tasks(winner)).toReturn).toHaveLength(1);
+    await as('admin').post(`/admin/couriers/orders/${orderId}`, {}).expect(400);
+    const { courierId } = await prisma.delivery.findUniqueOrThrow({
+      where: { id: d },
+    });
+    await as('admin')
+      .post(`/admin/couriers/${courierId}/settle`, { what: 'return', ids: [d] })
+      .expect(200);
+    await as('admin').post(`/admin/couriers/orders/${orderId}`, {}).expect(200);
+  });
+
+  it('prévient d’un refus, d’une annulation et d’une suspension', async () => {
+    const id = await hire('client', await link());
+    const orderId = await confirmed();
+    const pending = await guestOrder({}, ids.vendeurNoir).expect(201);
+    await as('admin')
+      .post(`/admin/couriers/orders/${pending.body.id}`, {})
+      .expect(400);
+    await as('rival')
+      .post(`/vendor-deliveries/orders/${orderId}`, {})
+      .expect(404);
+    await as('admin')
+      .post(`/admin/couriers/orders/${orderId}`, { courierId: id })
+      .expect(200);
+    const d = (await tasks('client')).offers[0].id;
+    await as('client').post(`/couriers/deliveries/${d}/refuse`).expect(200);
+    expect((await overview()).deliveries[0].status).toBe('REFUSED');
+    await as('admin')
+      .post(`/admin/couriers/orders/${orderId}`, { courierId: id })
+      .expect(200);
+    const next = (await tasks('client')).offers[0].id;
+    await as('client').post(`/couriers/deliveries/${next}/accept`).expect(200);
+    await as('admin')
+      .patch(`/admin/orders/${orderId}/status`, { status: 'CANCELLED' })
+      .expect(200);
+    await settle();
+    expect((await tasks('client')).active).toHaveLength(0);
+    const notes = (await as('client').get('/notifications')).body;
+    expect(JSON.stringify(notes)).toContain(`Commande #${orderId} annulée`);
+    await as('admin')
+      .patch(`/admin/couriers/${id}/status`, {
+        status: 'SUSPENDED',
+        note: 'Retard',
+      })
+      .expect(200);
+    await as('client').get('/couriers/deliveries').expect(403);
+  });
+
+  it('ajoute au compte une commande passée sans compte', async () => {
+    const { body } = await guestOrder().expect(201);
+    expect(body.claimKey).toHaveLength(64);
+    // Seul l'administrateur reçoit cette clé, pour inviter le client.
+    expect((await as('admin').get('/admin/orders')).body[0].claimKey).toBe(
+      body.claimKey,
+    );
+    expect(
+      JSON.stringify(
+        (await as('vendeur').get('/orders/vendor/my-orders')).body,
+      ),
+    ).not.toContain(body.claimKey);
+    expect(await track(body.id)).not.toHaveProperty('claimKey');
+    const claim = (key: string) =>
+      as('client')
+        .post('/orders/claim', { orders: [{ id: body.id, key }] })
+        .expect(200);
+    expect((await claim('0'.repeat(64))).body.added).toBe(0);
+    expect((await as('client').get('/orders/me')).body).toHaveLength(0);
+    expect((await claim(body.claimKey)).body.added).toBe(1);
+    expect((await as('client').get('/orders/me')).body[0].id).toBe(body.id);
+    await as('rival')
+      .post('/orders/claim', { orders: [{ id: body.id, key: body.claimKey }] })
+      .expect(200);
+    expect((await as('rival').get('/orders/me')).body).toHaveLength(0);
+  });
 });

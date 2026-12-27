@@ -6,6 +6,7 @@ import {
 import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OFFICIAL_SHOP_SLUG } from '../../common/shop-access';
+import { assertCourierSettled } from '../../couriers/settled';
 import { deleteUpload, signKycDocs } from '../../common/uploads';
 
 // Liste explicite : le mot de passe chiffré ne sort jamais de l'API.
@@ -131,6 +132,10 @@ export class AccountsService {
         "Retirez d'abord le rôle administrateur de ce compte",
       );
     }
+    const courier = await this.prisma.courierProfile.findUnique({
+      where: { userId: id },
+    });
+    if (courier) await assertCourierSettled(this.prisma, courier.id);
     const files = await this.shopFiles({
       userId: id,
       NOT: { slug: OFFICIAL_SHOP_SLUG },
@@ -145,6 +150,8 @@ export class AccountsService {
       this.prisma.user.delete({ where: { id } }),
     ]);
     files.forEach(deleteUpload);
+    deleteUpload(courier?.idUrl);
+    deleteUpload(courier?.photoUrl);
     return { message: `Compte de ${user.username} supprimé` };
   }
 

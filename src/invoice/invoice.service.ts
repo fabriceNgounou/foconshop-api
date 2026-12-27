@@ -27,6 +27,9 @@ export interface InvoicePdfData {
   deliveryFee: number | null;
   /** Jour et heures annoncés au client */
   deliveryDay: string | null;
+  /** Jour souhaité et message du client, facultatifs */
+  wish: string | null;
+  note: string | null;
   /** Frais réglés avant l'envoi */
   deliveryPaid: boolean;
   totalAmount: number;
@@ -98,7 +101,12 @@ export class InvoiceService {
       );
       text(data.customer.name, 340, 150, { size: 11, bold: true, width: 215 });
       text(data.customer.phone, 340, 168, { color: '#666', width: 215 });
-      const contact = [data.customer.email, data.customer.place]
+      const contact = [
+        data.customer.email,
+        data.customer.place,
+        data.wish && !data.paid && `Souhaité : ${data.wish}`,
+        data.note && !data.paid && `Message : ${data.note}`,
+      ]
         .filter(Boolean)
         .join('\n');
       if (contact) {

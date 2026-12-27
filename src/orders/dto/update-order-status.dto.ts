@@ -43,6 +43,12 @@ export class TrackOrderDto {
   @IsString()
   @MaxLength(30)
   phone: string;
+
+  /** Reçue par le téléphone qui a commandé : ouvre le code de remise. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  key?: string;
 }
 
 /** Ce que l'administrateur complète en appelant le client. */

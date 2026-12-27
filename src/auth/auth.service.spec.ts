@@ -87,6 +87,7 @@ describe('Limite des essais de code', () => {
       user: table([{ id: 1, email: EMAIL, password: 'ancien' }]),
       passwordReset: table([]),
       pendingRegistration: table([]),
+      order: { ...table([]), updateMany: jest.fn() },
     };
     email = {
       sendOtpEmail: jest.fn(),
@@ -191,7 +192,17 @@ describe('Limite des essais de code', () => {
     expect(prisma.user.rows).toHaveLength(1);
 
     await service.resendOtp(signup);
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
     await register(email.sendOtpEmail.mock.calls[0][1]);
     expect(prisma.user.rows).toHaveLength(2);
+    // Les commandes passées avec cette adresse, et elles seules, le rejoignent.
+    expect(prisma.order.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: null,
+          guestEmail: { equals: signup, mode: 'insensitive' },
+        },
+      }),
+    );
   });
 });
