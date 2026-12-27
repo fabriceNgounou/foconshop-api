@@ -27,6 +27,9 @@ type Signed = Pick<
   | 'approvedAt'
 > & { company: unknown; contract: unknown };
 
+/** Le livreur a signé avant de donner cette information. */
+const LATER = '(à compléter)';
+
 /** Le contrat tel qu'il a été signé, avec les deux parties. */
 export function contractPdf(courier: Signed): Promise<Buffer> {
   const company = courier.company as Company;
@@ -55,7 +58,7 @@ export function contractPdf(courier: Signed): Promise<Buffer> {
     );
     title('Et le livreur');
     body(
-      `${courier.fullName}, né(e) le ${courier.birthDate.split('-').reverse().join('/')}, demeurant à ${courier.address}, téléphone ${courier.phone}, pièce d’identité (${courier.idType}) n° ${courier.idNumber}, véhicule : ${courier.vehicle}${courier.plate ? ` (${courier.plate})` : ''}.`,
+      `${courier.fullName}, né(e) le ${courier.birthDate?.split('-').reverse().join('/') ?? LATER}, demeurant à ${courier.address ?? LATER}, téléphone ${courier.phone}, pièce d’identité (${courier.idType ?? LATER}) n° ${courier.idNumber ?? LATER}, véhicule : ${courier.vehicle ?? LATER}${courier.plate ? ` (${courier.plate})` : ''}.`,
     );
     doc.moveDown(0.5);
     articles.forEach((article, i) => {

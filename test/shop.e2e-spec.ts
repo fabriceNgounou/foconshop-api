@@ -11,6 +11,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import request = require('supertest');
+import { DeliveriesService } from '../src/couriers/deliveries.service';
 import { CartReminderService } from '../src/cart/cart-reminder.service';
 import { setupApp } from '../src/setup-app';
 
@@ -1118,7 +1119,6 @@ describe('Livreurs', () => {
     companyName: 'FoconShop',
     companyRep: 'Fabrice Essai',
     companyAddress: 'Libreville',
-    defaultPay: 1500,
   };
   const dossier = {
     fullName: 'Jean Moussavou',
@@ -1186,6 +1186,20 @@ describe('Livreurs', () => {
       .expect(200);
     return body.id as number;
   };
+  const here = { lat: 0.4, lng: 9.45, accuracy: 12 };
+  const drop = (d: number, code: string, photo = true, at: object = here) => {
+    const req = as('client').post(`/couriers/deliveries/${d}/deliver`);
+    for (const [k, v] of Object.entries({ code, ...at }))
+      void req.field(k, String(v));
+    if (photo)
+      void req.attach('placePhoto', PNG, {
+        filename: 'lieu.png',
+        contentType: 'image/png',
+      });
+    return req;
+  };
+  const price = (courier: number, ids: number[], total: number) =>
+    as('admin').post(`/admin/couriers/${courier}/price`, { ids, total });
   const tasks = async (who: string) =>
     (await as(who).get('/couriers/deliveries').expect(200)).body;
   const track = async (orderId: number, key?: string) =>
@@ -1213,7 +1227,7 @@ describe('Livreurs', () => {
     expect((await apply('client', first)).status).toBe(404);
   });
 
-  it('exige un dossier complet et ne garde aucun fichier refusé', async () => {
+  it('refuse un dossier faux et ne garde aucun fichier refusé', async () => {
     const code = await link();
     const before = kycFiles();
     for (const [extra, files] of [
@@ -1223,8 +1237,6 @@ describe('Livreurs', () => {
       [{ accepted: 'non' }],
       [{ signature: 'data:image/png;base64,AAAA' }],
       [{ status: 'APPROVED' }],
-      [{}, ['photo']],
-      [{}, ['idDocument']],
     ] as [Record<string, string>, string[]?][]) {
       expect((await apply('client', code, extra, files)).status).toBe(400);
     }
@@ -1278,7 +1290,7 @@ describe('Livreurs', () => {
     let list = await tasks('client');
     expect(list.offers).toHaveLength(1);
     expect(list.offers[0]).toMatchObject({
-      pay: 1500,
+      pay: null,
       place: 'London, Grand Libreville',
     });
     // Rien qui identifie le client avant l'accord du livreur.
@@ -1286,6 +1298,7 @@ describe('Livreurs', () => {
     for (const secret of ['Awa', '690', 'Portail', 'Sonnez'])
       expect(offer).not.toContain(secret);
     const d = list.offers[0].id;
+    await price(id, [d], 1500).expect(400);
 
     await as('client').post(`/couriers/deliveries/${d}/pickup`).expect(404);
     list = (
@@ -1298,14 +1311,18 @@ describe('Livreurs', () => {
       note: 'Sonnez deux fois',
     });
     expect(JSON.stringify(list)).not.toContain('code"');
+    await price(id, [d], 1500).expect(200);
     await as('client').post(`/couriers/deliveries/${d}/depart`).expect(400);
-    await as('client').post(`/couriers/deliveries/${d}/pickup`).expect(200);
+    await as('client')
+      .post(`/couriers/deliveries/${d}/pickup`, { lat: 200, lng: 9 })
+      .expect(400);
+    await as('client')
+      .post(`/couriers/deliveries/${d}/pickup`, here)
+      .expect(200);
     expect(await track(orderId)).toMatchObject({
       shipmentStatus: 'IN_TRANSIT',
     });
-    await as('client')
-      .post(`/couriers/deliveries/${d}/deliver`, { code: '1234' })
-      .expect(400);
+    await drop(d, '1234').expect(400);
     await as('client').post(`/couriers/deliveries/${d}/depart`).expect(200);
 
     const seen = await track(orderId);
@@ -1337,15 +1354,37 @@ describe('Livreurs', () => {
       .expect(403);
 
     const wrong = code === '1111' ? '2222' : '1111';
-    const bad = await as('client')
-      .post(`/couriers/deliveries/${d}/deliver`, { code: wrong })
-      .expect(400);
-    expect(bad.body.message).toContain('Encore 4');
-    list = (
+    const photos = kycFiles();
+    expect((await drop(d, code, false).expect(400)).body.message).toContain(
+      'photo du lieu',
+    );
+    const bad = await drop(d, wrong).expect(400);
+    expect(kycFiles()).toBe(photos);
+    for (const lat of [0.41, 0.42])
       await as('client')
-        .post(`/couriers/deliveries/${d}/deliver`, { code })
-        .expect(200)
-    ).body;
+        .post(`/couriers/deliveries/${d}/position`, { ...here, lat })
+        .expect(200);
+    await as('rival')
+      .post(`/couriers/deliveries/${d}/position`, here)
+      .expect(403);
+    expect(bad.body.message).toContain('Encore 4');
+    list = (await drop(d, code).expect(200)).body;
+    const proof = (await overview()).deliveries[0];
+    expect(
+      proof.points.map((p: { step: string; lat: number }) => [p.step, p.lat]),
+    ).toEqual([
+      ['PICKUP', 0.4],
+      ['ROUTE', 0.42],
+      ['ARRIVAL', 0.4],
+    ]);
+    expect(proof.points[2].km).toBeGreaterThan(0);
+    await as().get(proof.placePhotoUrl).expect(200);
+    await as().get(proof.placePhotoUrl.split('?')[0]).expect(403);
+    const vendorSees = JSON.stringify(
+      (await as('vendeur').get('/orders/vendor/my-orders')).body,
+    );
+    expect(vendorSees).not.toContain('placePhoto');
+    expect(vendorSees).not.toContain('"lat"');
     const { totalAmount, status } = await prisma.order.findUniqueOrThrow({
       where: { id: orderId },
     });
@@ -1375,6 +1414,13 @@ describe('Livreurs', () => {
     const before = kycFiles();
     await as('admin').delete(`/admin/couriers/${id}`).expect(200);
     expect(kycFiles()).toBe(before - 2);
+    // Les preuves s'effacent après 90 jours, pas avant.
+    const service = app.get(DeliveriesService);
+    await service.forgetProofs();
+    expect(await prisma.deliveryPoint.count()).toBe(3);
+    await service.forgetProofs(Date.now() + 91 * 86_400_000);
+    expect(await prisma.deliveryPoint.count()).toBe(0);
+    expect(kycFiles()).toBe(before - 3);
     await as('client').get('/couriers/deliveries').expect(403);
     expect(await prisma.delivery.findFirst()).toMatchObject({
       courierId: null,
@@ -1391,13 +1437,8 @@ describe('Livreurs', () => {
       await as('client').post(`/couriers/deliveries/${d}/${step}`).expect(200);
     const { code } = (await track(orderId, claimKey(orderId))).courier;
     const wrong = code === '1111' ? '2222' : '1111';
-    for (let i = 0; i < 5; i++)
-      await as('client')
-        .post(`/couriers/deliveries/${d}/deliver`, { code: wrong })
-        .expect(400);
-    await as('client')
-      .post(`/couriers/deliveries/${d}/deliver`, { code })
-      .expect(403);
+    for (let i = 0; i < 5; i++) await drop(d, wrong).expect(400);
+    await drop(d, code).expect(403);
     await as('admin')
       .patch(`/admin/orders/${orderId}/status`, { status: 'DELIVERED' })
       .expect(200);
@@ -1480,6 +1521,125 @@ describe('Livreurs', () => {
     await as('client').get('/couriers/deliveries').expect(403);
   });
 
+  it('accepte un dossier incomplet, que l’administrateur fait compléter quand il veut', async () => {
+    const code = await link();
+    const { version } = (await as().get(`/couriers/invite/${code}`)).body;
+    const send = (extra: Record<string, string>) => {
+      // Une autre adresse : la limite d'envois ne compte pas les autres tests.
+      const req = as('client')
+        .post('/couriers/apply')
+        .set('x-real-ip', '10.0.0.9');
+      const fields = {
+        code,
+        contractVersion: version,
+        fullName: dossier.fullName,
+        phone: dossier.phone,
+        signature: dossier.signature,
+        accepted: 'oui',
+        ...extra,
+      };
+      for (const [k, v] of Object.entries(fields)) void req.field(k, v);
+      return req;
+    };
+    await send({ birthDate: '2015-01-01' }).expect(400);
+    const { courier } = (await send({ vehicle: 'Moto' }).expect(201)).body;
+    expect(courier.missing).toHaveLength(8);
+    expect(courier).not.toHaveProperty('signature');
+    await as('client').get('/couriers/me/contract').expect(200);
+    const { id } = (await overview()).couriers[0];
+    await as('admin')
+      .patch(`/admin/couriers/${id}/status`, { status: 'APPROVED' })
+      .expect(200);
+    await as('client').get('/couriers/deliveries').expect(200);
+
+    await as('client').post(`/admin/couriers/${id}/ask`, {}).expect(403);
+    await as('admin')
+      .post(`/admin/couriers/${id}/ask`, { by: '2027-01-15', note: 'Merci' })
+      .expect(200);
+    await settle();
+    const notes = JSON.stringify(
+      (await as('client').get('/notifications')).body,
+    );
+    expect(notes).toContain('15/01/2027');
+    expect(notes).toContain('photo de la pièce');
+
+    const complete = (fields: Record<string, string>, files: string[] = []) => {
+      const req = as('client').post('/couriers/me/complete');
+      for (const [k, v] of Object.entries(fields)) void req.field(k, v);
+      for (const f of files)
+        void req.attach(f, PNG, {
+          filename: 'a.png',
+          contentType: 'image/png',
+        });
+      return req;
+    };
+    await complete({}).expect(400);
+    // Une case déjà remplie ne change pas.
+    const some = await complete({ vehicle: 'Vélo', address: 'Glass' }).expect(
+      200,
+    );
+    expect(some.body.courier).toMatchObject({
+      vehicle: 'Moto',
+      address: 'Glass',
+      askedBy: '2027-01-15',
+    });
+    const { birthDate, emergencyName, emergencyPhone, idType, idNumber } =
+      dossier;
+    const all = await complete(
+      { birthDate, emergencyName, emergencyPhone, idType, idNumber },
+      ['idDocument', 'photo'],
+    ).expect(200);
+    expect(all.body.courier).toMatchObject({ missing: [], askedAt: null });
+    await as('admin').post(`/admin/couriers/${id}/ask`, {}).expect(400);
+  });
+
+  it('partage un prix convenu entre plusieurs commandes', async () => {
+    const id = await hire('client', await link());
+    const list: number[] = [];
+    for (let i = 0; i < 2; i++) {
+      const orderId = await confirmed({
+        items: [{ variantId: ids.vendeurRouge, quantity: 1 }],
+      });
+      await as('admin')
+        .post(`/admin/couriers/orders/${orderId}`, { courierId: id })
+        .expect(200);
+    }
+    for (const { id: d } of (await tasks('client')).offers) {
+      await as('client').post(`/couriers/deliveries/${d}/accept`).expect(200);
+      list.push(d);
+    }
+    await price(id, list, 2501).expect(200);
+    const pays = (await tasks('client')).active.map(
+      (a: { pay: number }) => a.pay,
+    );
+    expect(pays).toEqual([1251, 1250]);
+    await as('vendeur')
+      .post(`/admin/couriers/${id}/price`, { ids: list, total: 9 })
+      .expect(403);
+    await as('admin')
+      .post(`/admin/couriers/deliveries/${list[0]}/code-sent`)
+      .expect(200);
+    expect(
+      (await overview()).deliveries.filter(
+        (x: { codeSentAt: string | null }) => x.codeSentAt,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('garde un quartier écrit par le client', async () => {
+    const { body } = await guestOrder({
+      address: { ...address, place: 'Derrière l’école du Lac' },
+    }).expect(201);
+    expect(
+      (
+        await prisma.order.findUniqueOrThrow({
+          where: { id: body.id },
+          include: { address: true },
+        })
+      ).address.city,
+    ).toBe('Derrière l’école du Lac');
+  });
+
   it('laisse le livreur annuler avec une raison, puis l’administrateur décide de le payer', async () => {
     const id = await hire('client', await link());
     const start = async (...steps: string[]) => {
@@ -1541,7 +1701,8 @@ describe('Livreurs', () => {
       ids: [a.d],
     });
     await decide(a.d, { pay: true }, 'client').expect(403);
-    await decide(a.d, { pay: true }).expect(200);
+    await decide(a.d, { pay: true }).expect(400);
+    await decide(a.d, { pay: true, amount: 1500 }).expect(200);
     expect((await tasks('client')).payDue).toBe(1500);
     await as('admin')
       .post(`/admin/couriers/${id}/settle`, { what: 'pay', ids: [a.d] })

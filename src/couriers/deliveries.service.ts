@@ -6,15 +6,25 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Delivery, NotificationType, Prisma } from '@prisma/client';
+import { Cron } from '@nestjs/schedule';
 import { randomInt } from 'crypto';
 import { isDistrict } from '../common/gabon';
+import { deleteUpload } from '../common/uploads';
 import { wishLabel } from '../common/delivery';
 import { NotificationService } from '../notifications/notification.service';
 import { OrderActor, OrdersService } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CouriersService } from './couriers.service';
-import { PayDecisionDto, ProposeDto, SettleDto } from './dto';
-import { TAKEN } from './settled';
+import {
+  CancelDeliveryDto,
+  DeliverDto,
+  PayDecisionDto,
+  PositionDto,
+  PriceDto,
+  ProposeDto,
+  SettleDto,
+} from './dto';
+import { TAKEN, UNSETTLED } from './settled';
 
 type Tx = Prisma.TransactionClient;
 
@@ -74,14 +84,8 @@ export class DeliveriesService {
   }
 
   async propose(orderId: number, dto: ProposeDto, actor: OrderActor) {
-    const { defaultPay } = await this.couriers.settings();
-    // Le vendeur ne fixe pas un montant que FoconShop paie.
-    const pay = actor.role === 'admin' ? (dto.pay ?? defaultPay) : defaultPay;
-    if (pay === null) {
-      throw new BadRequestException(
-        'L’administrateur doit d’abord fixer le montant payé par livraison',
-      );
-    }
+    // Le vendeur ne fixe pas un montant que FoconShop paie : il reste à convenir.
+    const pay = actor.role === 'admin' ? (dto.pay ?? null) : null;
     const order = await this.prisma.$transaction(async (tx) => {
       const { order, active } = await this.lockOrder(tx, orderId, actor);
       if (order.status !== 'CONFIRMED') {
@@ -138,7 +142,7 @@ export class DeliveriesService {
   private async announceOffer(
     order: Parameters<typeof placeOf>[0] & { id: number },
     courierId: number | undefined,
-    pay: number,
+    pay: number | null,
   ) {
     const targets = await this.prisma.courierProfile.findMany({
       where: { status: 'APPROVED', ...(courierId && { id: courierId }) },
@@ -148,7 +152,7 @@ export class DeliveriesService {
       await this.couriers.tell(
         courier,
         'Nouvelle livraison proposée',
-        `${placeOf(order) || 'Lieu à préciser'}. Vous gagnez ${Math.round(pay)} FCFA. ${
+        `${placeOf(order) || 'Lieu à préciser'}. ${pay === null ? 'Prix à convenir avec FoconShop' : `Vous gagnez ${Math.round(pay)} FCFA`}. ${
           courierId
             ? 'Acceptez ou refusez-la.'
             : 'Le premier livreur qui accepte la prend.'
@@ -198,6 +202,7 @@ export class DeliveriesService {
         where: {
           ...own,
           payPaidAt: null,
+          pay: { not: null },
           OR: [{ status: 'DELIVERED' }, { payApproved: true }],
         },
         data: { payPaidAt: now },
@@ -226,11 +231,62 @@ export class DeliveriesService {
     return this.couriers.overview();
   }
 
+  /** Prix convenu avec le livreur ; pour plusieurs commandes, il est partagé. */
+  async price(courierId: number, { ids, total }: PriceDto) {
+    const list = [...new Set(ids)].sort((a, b) => a - b);
+    const share = Math.floor(total / list.length);
+    await this.prisma.$transaction(async (tx) => {
+      for (const [i, id] of list.entries()) {
+        const { count } = await tx.delivery.updateMany({
+          where: {
+            id,
+            courierId,
+            payPaidAt: null,
+            OR: [
+              { status: { in: ['PROPOSED', ...TAKEN, 'DELIVERED'] } },
+              { payApproved: true },
+            ],
+          },
+          // Le reste de la division va à la première : le total reste exact.
+          data: { pay: i ? share : total - share * (list.length - 1) },
+        });
+        if (!count) {
+          throw new BadRequestException(
+            'Une de ces livraisons est déjà payée ou arrêtée',
+          );
+        }
+      }
+    });
+    await this.notifications.notifyCourier(courierId, {
+      title: 'Prix convenu enregistré',
+      message: `${total} FCFA pour ${list.length} livraison(s). Si ce n’est pas le prix convenu, appelez FoconShop.`,
+    });
+    return this.couriers.overview();
+  }
+
+  async codeSent(id: number) {
+    await this.prisma.delivery.updateMany({
+      where: { id, status: { in: [...TAKEN] } },
+      data: { codeSentAt: new Date() },
+    });
+    return this.couriers.overview();
+  }
+
   /** Le client a annulé : payer quand même le livreur, ou lui dire pourquoi non. */
-  async decide(id: number, { pay, note }: PayDecisionDto) {
+  async decide(id: number, { pay, amount, note }: PayDecisionDto) {
+    if (pay && amount === undefined) {
+      const known = await this.prisma.delivery.findUnique({ where: { id } });
+      if (known && known.pay === null) {
+        throw new BadRequestException('Indiquez combien vous le payez');
+      }
+    }
     const { count } = await this.prisma.delivery.updateMany({
       where: { id, cancelReason: { not: null }, payPaidAt: null },
-      data: { payApproved: pay, payNote: note || null },
+      data: {
+        payApproved: pay,
+        payNote: note || null,
+        ...(pay && amount !== undefined && { pay: amount }),
+      },
     });
     if (!count) {
       throw new BadRequestException(
@@ -414,7 +470,7 @@ export class DeliveriesService {
     await this.tellManagers(
       delivery,
       `Livreur trouvé pour la commande #${delivery.orderId}`,
-      `${delivery.courierName} (${delivery.courierPhone}) a accepté la livraison.`,
+      `${delivery.courierName} (${delivery.courierPhone}) a accepté la livraison. FoconShop : envoyez le code au client depuis « Livreurs ».`,
     );
     return this.mine(courierId);
   }
@@ -466,18 +522,71 @@ export class DeliveriesService {
     return delivery;
   }
 
+  /** Une position par étape. Sans GPS, rien n'est noté et l'administrateur le voit. */
+  private async mark(
+    deliveryId: number,
+    step: 'PICKUP' | 'DEPART' | 'ROUTE' | 'ARRIVAL' | 'CANCEL',
+    { lat, lng, accuracy }: PositionDto,
+  ) {
+    if (lat === undefined || lng === undefined) return;
+    const point = { lat, lng, accuracy: accuracy ?? null, at: new Date() };
+    await this.prisma.deliveryPoint.upsert({
+      where: { deliveryId_step: { deliveryId, step } },
+      create: { deliveryId, step, ...point },
+      update: point,
+    });
+  }
+
+  /** Pendant la route, seule la dernière position est gardée. */
+  async locate(id: number, courierId: number, at: PositionDto) {
+    const delivery = await this.own(id, courierId);
+    if (delivery.status !== 'ACCEPTED') await this.mark(id, 'ROUTE', at);
+    return { ok: true };
+  }
+
+  /** Positions et photos servent à vérifier une livraison, pas à suivre une personne. */
+  @Cron('30 3 * * *', { timeZone: 'Africa/Libreville' })
+  async forgetProofs(now = Date.now()) {
+    const old = await this.prisma.delivery.findMany({
+      where: {
+        closedAt: { lt: new Date(now - 90 * 86_400_000) },
+        OR: [{ placePhotoUrl: { not: null } }, { points: { some: {} } }],
+        // Rien ne disparaît tant que tout n'est pas réglé.
+        NOT: UNSETTLED,
+      },
+      select: { id: true, placePhotoUrl: true },
+    });
+    for (const { id, placePhotoUrl } of old) {
+      await this.prisma.$transaction([
+        this.prisma.deliveryPoint.deleteMany({ where: { deliveryId: id } }),
+        this.prisma.delivery.update({
+          where: { id },
+          data: { placePhotoUrl: null },
+        }),
+      ]);
+      deleteUpload(placePhotoUrl);
+    }
+  }
+
   async advance(
     id: number,
     courierId: number,
     step: 'IN_TRANSIT' | 'OUT_FOR_DELIVERY',
+    at: PositionDto,
   ) {
     const { orderId } = await this.own(id, courierId);
     await this.orders.setStep(orderId, step, { role: 'courier', courierId });
+    await this.mark(id, step === 'IN_TRANSIT' ? 'PICKUP' : 'DEPART', at);
     return this.mine(courierId);
   }
 
-  /** Le code du client prouve que le colis est bien arrivé. */
-  async deliver(id: number, courierId: number, code: string) {
+  /** Code du client, photo du lieu et position prouvent que le colis est bien arrivé. */
+  async deliver(
+    id: number,
+    courierId: number,
+    { code, ...at }: DeliverDto,
+    placePhotoUrl: string,
+  ) {
     const delivery = await this.own(id, courierId);
     if (delivery.status !== 'ON_THE_WAY') {
       throw new BadRequestException('Indiquez d’abord que vous êtes en route');
@@ -509,11 +618,21 @@ export class DeliveriesService {
       role: 'courier',
       courierId,
     });
+    await this.prisma.delivery.update({
+      where: { id },
+      data: { placePhotoUrl },
+    });
+    await this.mark(id, 'ARRIVAL', at);
     return this.mine(courierId);
   }
 
   /** Le client n'en veut plus : la commande s'arrête, l'administrateur décide du paiement. */
-  async cancel(id: number, courierId: number, reason: string) {
+  async cancel(
+    id: number,
+    courierId: number,
+    { reason, ...at }: CancelDeliveryDto,
+    placePhotoUrl?: string,
+  ) {
     const delivery = await this.own(id, courierId);
     await this.orders.setStep(
       delivery.orderId,
@@ -521,6 +640,13 @@ export class DeliveriesService {
       { role: 'courier', courierId },
       reason,
     );
+    if (placePhotoUrl) {
+      await this.prisma.delivery.update({
+        where: { id },
+        data: { placePhotoUrl },
+      });
+    }
+    await this.mark(id, 'CANCEL', at);
     await this.tellManagers(
       delivery,
       `Livraison #${delivery.orderId} annulée par le livreur`,

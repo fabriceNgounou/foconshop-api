@@ -164,6 +164,16 @@ export const findPlace = (text?: string | null) =>
 
 export const isDistrict = (place: string) => DISTRICT_NAMES.includes(place);
 
+/** Entre une position GPS et le centre d'un quartier. */
+export function kmFromPlace(
+  place: string,
+  lat: number,
+  lng: number,
+): number | null {
+  const d = DISTRICTS.find(([name]) => name === place);
+  return d ? Math.hypot(d[1] - lat, d[2] - lng) * 111.2 : null;
+}
+
 export function distanceKm(from: string, to: string): number | null {
   const a = DISTRICTS.find(([name]) => name === from);
   const b = DISTRICTS.find(([name]) => name === to);

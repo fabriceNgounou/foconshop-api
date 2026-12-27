@@ -34,6 +34,7 @@ import {
   wishLabel,
 } from '../common/delivery';
 import { findPlace, GREATER_LIBREVILLE, isDistrict } from '../common/gabon';
+import { deleteUpload } from '../common/uploads';
 import { TAKEN, UNSETTLED } from '../couriers/settled';
 import { claimKey, isClaimKey } from './claim-key';
 import { NotificationService } from '../notifications/notification.service';
@@ -512,7 +513,9 @@ export class OrdersService {
         addressLine: [district && quote.place, addressLine]
           .filter(Boolean)
           .join(', '),
-        city: quote.place ? quote.deliveryCity : (city ?? ''),
+        city: quote.place
+          ? quote.deliveryCity
+          : (city ?? dto.address.place ?? ''),
         country: country || 'Gabon',
         sex: sex ?? null,
       };
@@ -1119,7 +1122,12 @@ export class OrdersService {
         }
       });
     }
+    const proofs = await this.prisma.delivery.findMany({
+      where: { orderId, placePhotoUrl: { not: null } },
+      select: { placePhotoUrl: true },
+    });
     await this.prisma.order.delete({ where: { id: orderId } });
+    for (const { placePhotoUrl } of proofs) deleteUpload(placePhotoUrl);
     return { message: 'Commande supprimée' };
   }
 

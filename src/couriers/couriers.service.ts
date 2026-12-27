@@ -7,16 +7,48 @@ import {
 } from '@nestjs/common';
 import { CourierProfile, NotificationType, Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
+import { kmFromPlace } from '../common/gabon';
 import { deleteUpload, signKycUrl } from '../common/uploads';
 import { EmailService } from '../email/email.service';
 import { NotificationService } from '../notifications/notification.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { contractVersion, courierContract } from './contract';
 import { contractPdf } from './contract-pdf';
-import { ApplyCourierDto, CourierSettingsDto, CourierStatusDto } from './dto';
+import {
+  ApplyCourierDto,
+  AskDetailsDto,
+  CourierDetailsDto,
+  CourierSettingsDto,
+  CourierStatusDto,
+} from './dto';
 import { assertCourierSettled, UNSETTLED } from './settled';
 
 const BAD_LINK = 'Ce lien n’est plus valable. Demandez le nouveau à FoconShop.';
+
+type Documents = { idUrl?: string; photoUrl?: string };
+
+const DETAILS = {
+  birthDate: 'date de naissance',
+  address: 'adresse',
+  vehicle: 'moyen de transport',
+  emergencyName: 'personne à prévenir',
+  emergencyPhone: 'téléphone de la personne à prévenir',
+  idType: 'type de pièce d’identité',
+  idNumber: 'numéro de la pièce',
+  idUrl: 'photo de la pièce',
+  photoUrl: 'photo du visage',
+} as const;
+type Detail = keyof typeof DETAILS;
+const missingIn = (courier: Pick<CourierProfile, Detail>) =>
+  (Object.keys(DETAILS) as Detail[]).filter((key) => !courier[key]);
+
+function assertAdult(birthDate: string | undefined) {
+  const adult = new Date();
+  adult.setFullYear(adult.getFullYear() - 18);
+  if (birthDate && new Date(birthDate) > adult) {
+    throw new BadRequestException('Il faut avoir au moins 18 ans');
+  }
+}
 
 /** Dossiers des livreurs : inscription par lien, contrat, validation. */
 @Injectable()
@@ -48,9 +80,9 @@ export class CouriersService {
   /** Un seul lien à la fois : en créer un coupe l'ancien. */
   async renewLink() {
     const settings = await this.settings();
-    if (!settings.companyRep || settings.defaultPay === null) {
+    if (!settings.companyRep) {
       throw new BadRequestException(
-        'Complétez d’abord votre entreprise et le montant par livraison : ils figurent dans le contrat',
+        'Complétez d’abord votre entreprise : elle figure dans le contrat',
       );
     }
     return this.prisma.courierSettings.update({
@@ -78,7 +110,7 @@ export class CouriersService {
   async apply(
     user: { sub: number; role: string },
     dto: ApplyCourierDto,
-    files: { idUrl: string; photoUrl: string },
+    files: Documents,
     ip: string | undefined,
   ) {
     const { company, contract, version } = await this.invite(dto.code);
@@ -87,11 +119,7 @@ export class CouriersService {
         'Le contrat vient de changer : relisez-le, puis signez de nouveau',
       );
     }
-    const adult = new Date();
-    adult.setFullYear(adult.getFullYear() - 18);
-    if (new Date(dto.birthDate) > adult) {
-      throw new BadRequestException('Il faut avoir au moins 18 ans');
-    }
+    assertAdult(dto.birthDate);
     const old = await this.prisma.courierProfile.findUnique({
       where: { userId: user.sub },
     });
@@ -101,16 +129,18 @@ export class CouriersService {
     const data = {
       fullName: dto.fullName,
       phone: dto.phone,
-      birthDate: dto.birthDate,
-      address: dto.address,
-      vehicle: dto.vehicle,
+      birthDate: dto.birthDate ?? null,
+      address: dto.address ?? null,
+      vehicle: dto.vehicle ?? null,
       plate: dto.plate || null,
-      emergencyName: dto.emergencyName,
-      emergencyPhone: dto.emergencyPhone,
-      idType: dto.idType,
-      idNumber: dto.idNumber,
+      emergencyName: dto.emergencyName ?? null,
+      emergencyPhone: dto.emergencyPhone ?? null,
+      idType: dto.idType ?? null,
+      idNumber: dto.idNumber ?? null,
       signature: dto.signature,
-      ...files,
+      // Une pièce déjà envoyée reste, sauf si une autre la remplace.
+      idUrl: files.idUrl ?? old?.idUrl ?? null,
+      photoUrl: files.photoUrl ?? old?.photoUrl ?? null,
       status: 'PENDING' as const,
       contract: contract as unknown as Prisma.InputJsonValue,
       company,
@@ -119,6 +149,9 @@ export class CouriersService {
       note: null,
       approvedAt: null,
       approvedBy: null,
+      askedAt: null,
+      askedBy: null,
+      askedNote: null,
     };
     // Une image de signature abîmée se voit maintenant, pas le jour d'un litige.
     await contractPdf(data).catch(() => {
@@ -129,13 +162,14 @@ export class CouriersService {
       create: { userId: user.sub, ...data },
       update: data,
     });
-    deleteUpload(old?.idUrl);
-    deleteUpload(old?.photoUrl);
+    if (files.idUrl) deleteUpload(old?.idUrl);
+    if (files.photoUrl) deleteUpload(old?.photoUrl);
+    const missing = missingIn(data).length;
     // Le dossier est enregistré : une alerte en panne ne doit pas le défaire.
     await this.notifications
       .notifyAdmins({
         title: 'Nouveau livreur à valider',
-        message: `${dto.fullName} (${dto.phone}) a envoyé sa pièce d’identité et signé le contrat.`,
+        message: `${dto.fullName} (${dto.phone}) a signé le contrat. ${missing ? `Dossier incomplet : ${missing} information(s) à demander.` : 'Dossier complet.'}`,
         type: NotificationType.COURIER,
       })
       .catch((error) => this.logger.error('Alerte livreur en échec', error));
@@ -145,9 +179,96 @@ export class CouriersService {
   async mine(userId: number) {
     const courier = await this.prisma.courierProfile.findUnique({
       where: { userId },
-      select: { status: true, fullName: true, note: true, signedAt: true },
+      omit: {
+        contract: true,
+        company: true,
+        signature: true,
+        signedIp: true,
+        approvedBy: true,
+      },
     });
-    return { courier };
+    if (!courier) return { courier: null };
+    // Les adresses des fichiers restent réservées à l'administrateur.
+    return {
+      courier: {
+        ...courier,
+        idUrl: undefined,
+        photoUrl: undefined,
+        missing: missingIn(courier),
+      },
+    };
+  }
+
+  /** Remplit les cases vides seulement : ce qui a été vérifié ne change pas en douce. */
+  async complete(userId: number, dto: CourierDetailsDto, files: Documents) {
+    assertAdult(dto.birthDate);
+    const sent = { ...dto, ...files };
+    const done = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "CourierProfile" WHERE "userId" = ${userId} FOR UPDATE`;
+      const courier = await tx.courierProfile.findUnique({ where: { userId } });
+      if (!courier) throw new NotFoundException('Livreur introuvable');
+      const added = missingIn(courier).filter((key) => sent[key]);
+      if (!added.length) {
+        throw new BadRequestException('Remplissez au moins une information');
+      }
+      const next = await tx.courierProfile.update({
+        where: { userId },
+        data: {
+          ...Object.fromEntries(added.map((key) => [key, sent[key]])),
+          ...(!courier.plate && dto.plate && { plate: dto.plate }),
+        },
+      });
+      const left = missingIn(next);
+      if (!left.length) {
+        await tx.courierProfile.update({
+          where: { userId },
+          data: { askedAt: null, askedBy: null, askedNote: null },
+        });
+      }
+      return { courier, added, left };
+    });
+    for (const key of ['idUrl', 'photoUrl'] as const) {
+      if (!done.added.includes(key)) deleteUpload(files[key]);
+    }
+    await this.notifications
+      .notifyAdmins({
+        title: `Dossier livreur ${done.left.length ? 'avancé' : 'complet'}`,
+        message: `${done.courier.fullName} a ajouté : ${done.added.map((key) => DETAILS[key]).join(', ')}.`,
+        type: NotificationType.COURIER,
+      })
+      .catch((error) => this.logger.error('Alerte livreur en échec', error));
+    return this.mine(userId);
+  }
+
+  /** Demande au livreur ce qui manque, quand l'administrateur le décide. */
+  async ask(id: number, { by, note }: AskDetailsDto) {
+    const courier = await this.find(id);
+    const missing = missingIn(courier);
+    if (!missing.length) {
+      throw new BadRequestException('Ce dossier est déjà complet');
+    }
+    await this.prisma.courierProfile.update({
+      where: { id },
+      data: {
+        askedAt: new Date(),
+        askedBy: by ?? null,
+        askedNote: note || null,
+      },
+    });
+    void this.tell(
+      courier,
+      'Complétez votre dossier livreur',
+      [
+        note,
+        `Il manque : ${missing.map((key) => DETAILS[key]).join(', ')}.`,
+        by &&
+          `Envoyez-le avant le ${by.split('-').reverse().join('/')}, sinon votre compte pourra être bloqué.`,
+        'Ouvrez votre espace livreur pour le faire.',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+    return this.overview();
   }
 
   async pdf(where: { id: number } | { userId: number }) {
@@ -171,15 +292,16 @@ export class CouriersService {
         where: {
           OR: [
             { status: { in: ['PROPOSED', 'REFUSED'] } },
-            // Gardées trois mois pour repérer un livreur qui annule trop.
+            // Gardées trois mois : preuves de livraison, et livreur qui annule trop.
             {
-              cancelReason: { not: null },
+              OR: [{ cancelReason: { not: null } }, { status: 'DELIVERED' }],
               closedAt: { gte: new Date(Date.now() - 90 * 86_400_000) },
             },
             ...UNSETTLED.OR,
           ],
         },
         include: {
+          points: { orderBy: { at: 'asc' } },
           order: {
             select: { totalAmount: true, status: true, address: true },
           },
@@ -198,8 +320,9 @@ export class CouriersService {
       settings,
       couriers: couriers.map((c) => ({
         ...c,
-        idUrl: signKycUrl(c.idUrl),
-        photoUrl: signKycUrl(c.photoUrl),
+        missing: missingIn(c),
+        idUrl: c.idUrl && signKycUrl(c.idUrl),
+        photoUrl: c.photoUrl && signKycUrl(c.photoUrl),
       })),
       deliveries: deliveries
         .filter(
@@ -209,6 +332,16 @@ export class CouriersService {
         )
         .map(({ order, ...d }) => ({
           ...d,
+          placePhotoUrl: d.placePhotoUrl && signKycUrl(d.placePhotoUrl),
+          // Quartier connu : à quelle distance de son centre était le livreur ?
+          points: d.points.map((p) => ({
+            ...p,
+            km: kmFromPlace(
+              order.address.addressLine.split(', ')[0],
+              p.lat,
+              p.lng,
+            ),
+          })),
           customer: order.address.fullName,
           customerPhone: order.address.phone,
           place: [order.address.addressLine, order.address.city]

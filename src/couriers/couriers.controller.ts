@@ -29,7 +29,9 @@ import { DeliveriesService } from './deliveries.service';
 import {
   ApplyCourierDto,
   CancelDeliveryDto,
+  CourierDetailsDto,
   DeliverDto,
+  PositionDto,
   ProblemDto,
 } from './dto';
 
@@ -39,6 +41,7 @@ type CourierRequest = Request & {
 type Files = {
   idDocument?: Express.Multer.File[];
   photo?: Express.Multer.File[];
+  placePhoto?: Express.Multer.File[];
 };
 
 const urlOf = (file: Express.Multer.File) => `/uploads/kyc/${file.filename}`;
@@ -54,12 +57,43 @@ class DiscardOnError implements NestInterceptor {
         for (const file of [
           ...(files?.idDocument ?? []),
           ...(files?.photo ?? []),
+          ...(files?.placePhoto ?? []),
         ])
           deleteUpload(urlOf(file));
         return throwError(() => error);
       }),
     );
   }
+}
+
+const courierFiles = FileFieldsInterceptor(
+  [
+    { name: 'idDocument', maxCount: 1 },
+    { name: 'photo', maxCount: 1 },
+  ],
+  courierUpload,
+);
+const placePhoto = FileFieldsInterceptor(
+  [{ name: 'placePhoto', maxCount: 1 }],
+  courierUpload,
+);
+
+/** Pièces reçues, s'il y en a : un dossier peut être complété plus tard. */
+function documents(files: Files) {
+  const id = files?.idDocument?.[0];
+  return {
+    ...(id && { idUrl: urlOf(id) }),
+    ...(files?.photo?.[0] && {
+      photoUrl: imageOf(files.photo, 'Ajoutez une photo de votre visage'),
+    }),
+  };
+}
+function imageOf(list: Express.Multer.File[] | undefined, message: string) {
+  const file = list?.[0];
+  if (!file?.mimetype.startsWith('image/')) {
+    throw new BadRequestException(message);
+  }
+  return urlOf(file);
 }
 
 @Controller('couriers')
@@ -81,31 +115,16 @@ export class CouriersController {
   @UseGuards(RateLimitGuard, JwtAuthGuard)
   @RateLimit(20, 60 * 60)
   @Post('apply')
-  @UseInterceptors(
-    DiscardOnError,
-    FileFieldsInterceptor(
-      [
-        { name: 'idDocument', maxCount: 1 },
-        { name: 'photo', maxCount: 1 },
-      ],
-      courierUpload,
-    ),
-  )
+  @UseInterceptors(DiscardOnError, courierFiles)
   apply(
     @Req() req: CourierRequest,
     @Body() dto: ApplyCourierDto,
     @UploadedFiles() files: Files,
   ) {
-    const id = files?.idDocument?.[0];
-    const photo = files?.photo?.[0];
-    if (!id) throw new BadRequestException('Ajoutez votre pièce d’identité');
-    if (!photo?.mimetype.startsWith('image/')) {
-      throw new BadRequestException('Ajoutez une photo de votre visage');
-    }
     return this.couriers.apply(
       req.user,
       dto,
-      { idUrl: urlOf(id), photoUrl: urlOf(photo) },
+      documents(files),
       req.header('x-real-ip') ?? req.ip,
     );
   }
@@ -114,6 +133,20 @@ export class CouriersController {
   @Get('me')
   me(@Req() req: CourierRequest) {
     return this.couriers.mine(req.user.sub);
+  }
+
+  /** Ce qui manquait au dossier ; rien de déjà vérifié ne change. */
+  @UseGuards(RateLimitGuard, JwtAuthGuard)
+  @RateLimit(20, 60 * 60)
+  @Post('me/complete')
+  @HttpCode(200)
+  @UseInterceptors(DiscardOnError, courierFiles)
+  complete(
+    @Req() req: CourierRequest,
+    @Body() dto: CourierDetailsDto,
+    @UploadedFiles() files: Files,
+  ) {
+    return this.couriers.complete(req.user.sub, dto, documents(files));
   }
 
   @UseGuards(JwtAuthGuard)
@@ -153,37 +186,75 @@ export class CouriersController {
   @UseGuards(JwtAuthGuard, CourierGuard)
   @Post('deliveries/:id/pickup')
   @HttpCode(200)
-  pickup(@Req() req: CourierRequest, @Param('id', ParseIntPipe) id: number) {
-    return this.deliveries.advance(id, req.user.courierId, 'IN_TRANSIT');
+  pickup(
+    @Req() req: CourierRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() at: PositionDto,
+  ) {
+    return this.deliveries.advance(id, req.user.courierId, 'IN_TRANSIT', at);
   }
 
   @UseGuards(JwtAuthGuard, CourierGuard)
   @Post('deliveries/:id/depart')
   @HttpCode(200)
-  depart(@Req() req: CourierRequest, @Param('id', ParseIntPipe) id: number) {
-    return this.deliveries.advance(id, req.user.courierId, 'OUT_FOR_DELIVERY');
+  depart(
+    @Req() req: CourierRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() at: PositionDto,
+  ) {
+    return this.deliveries.advance(
+      id,
+      req.user.courierId,
+      'OUT_FOR_DELIVERY',
+      at,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, CourierGuard)
+  @Post('deliveries/:id/position')
+  @HttpCode(200)
+  position(
+    @Req() req: CourierRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() at: PositionDto,
+  ) {
+    return this.deliveries.locate(id, req.user.courierId, at);
   }
 
   @UseGuards(JwtAuthGuard, CourierGuard)
   @Post('deliveries/:id/deliver')
   @HttpCode(200)
+  @UseInterceptors(DiscardOnError, placePhoto)
   deliver(
     @Req() req: CourierRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: DeliverDto,
+    @UploadedFiles() files: Files,
   ) {
-    return this.deliveries.deliver(id, req.user.courierId, dto.code);
+    return this.deliveries.deliver(
+      id,
+      req.user.courierId,
+      dto,
+      imageOf(files?.placePhoto, 'Prenez une photo du lieu de livraison'),
+    );
   }
 
   @UseGuards(JwtAuthGuard, CourierGuard)
   @Post('deliveries/:id/cancel')
   @HttpCode(200)
+  @UseInterceptors(DiscardOnError, placePhoto)
   cancel(
     @Req() req: CourierRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CancelDeliveryDto,
+    @UploadedFiles() files: Files,
   ) {
-    return this.deliveries.cancel(id, req.user.courierId, dto.reason);
+    return this.deliveries.cancel(
+      id,
+      req.user.courierId,
+      dto,
+      files?.placePhoto && imageOf(files.placePhoto, 'Photo invalide'),
+    );
   }
 
   @UseGuards(JwtAuthGuard, CourierGuard)
