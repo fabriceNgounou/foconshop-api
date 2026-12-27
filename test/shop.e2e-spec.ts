@@ -281,6 +281,11 @@ describe('Commande à la livraison', () => {
     expect(body.items[0].variantName).toBe('Noir');
     expect((await as('client').get('/cart')).body.items).toHaveLength(0);
     await as('rival').get(`/orders/${body.id}`).expect(404);
+    await as('rival').get(`/orders/${body.id}/pdf`).expect(404);
+    for (const who of ['client', 'vendeur', 'admin']) {
+      const pdf = await as(who).get(`/orders/${body.id}/pdf`).expect(200);
+      expect(pdf.headers['content-type']).toBe('application/pdf');
+    }
   });
 });
 

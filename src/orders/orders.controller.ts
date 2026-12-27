@@ -8,6 +8,7 @@ import {
   Patch,
   Post,
   Req,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
@@ -61,6 +62,15 @@ export class OrdersController {
   @Get('me')
   getMyOrders(@Req() req: any) {
     return this.ordersService.findMyOrders(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get(':id/pdf')
+  async getPdf(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    return new StreamableFile(await this.ordersService.getPdf(id, req.user), {
+      type: 'application/pdf',
+      disposition: `attachment; filename="commande-${id}.pdf"`,
+    });
   }
 
   @UseGuards(JwtAuthGuard)

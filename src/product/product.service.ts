@@ -26,7 +26,10 @@ const CARD_INCLUDE = {
   vendor: {
     select: { id: true, status: true, businessName: true, city: true },
   },
-  variants: { orderBy: { id: 'asc' } },
+  variants: {
+    orderBy: { id: 'asc' },
+    include: { media: { orderBy: { id: 'asc' } } },
+  },
   media: { orderBy: { id: 'asc' } },
 } satisfies Prisma.ProductInclude;
 

@@ -50,9 +50,10 @@ export class ReviewsService {
     });
 
     if (existingRating) {
-      throw new BadRequestException(
-        'Vous avez déjà noté ce produit. Utilisez la mise à jour.',
-      );
+      return this.prisma.rating.update({
+        where: { id: existingRating.id },
+        data: { value },
+      });
     }
 
     // 4. Créer le rating

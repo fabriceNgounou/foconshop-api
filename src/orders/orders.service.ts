@@ -837,34 +837,53 @@ export class OrdersService {
     const email = this.customerEmail(order);
     if (email) {
       await attempt('e-mail au client', async () => {
-        const invoice = await this.prisma.invoice.findFirst({
-          where: { orderId: order.id },
-        });
-        const pdf = await this.invoiceService.generateInvoicePdf({
-          invoiceRef: invoice?.reference ?? `INV-${order.id}`,
-          orderId: order.id,
-          orderDate: order.createdAt,
-          paid: false,
-          customer: {
-            name: order.address.fullName,
-            email,
-            phone: order.address.phone,
-          },
-          items: order.items.map((i) => ({
-            name: i.variantName ? `${i.name} - ${i.variantName}` : i.name,
-            quantity: i.quantity,
-            unitPrice: i.unitPrice,
-            total: i.unitPrice * i.quantity,
-            originalUnitPrice: i.originalUnitPrice,
-          })),
-          subtotal: order.subtotal,
-          discount: order.discountAmount + order.loyaltyPointsUsed,
-          deliveryFee: order.deliveryFee,
-          totalAmount: order.totalAmount,
-        });
+        const pdf = await this.buildPdf(order);
         await this.emailService.sendOrderConfirmation(email, order, pdf);
       });
     }
+  }
+
+  private async buildPdf(order: FullOrder) {
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { orderId: order.id },
+    });
+    return this.invoiceService.generateInvoicePdf({
+      invoiceRef: invoice?.reference ?? `INV-${order.id}`,
+      orderId: order.id,
+      orderDate: order.createdAt,
+      paid: order.status === OrderStatus.PAID,
+      customer: {
+        name: order.address.fullName,
+        email: this.customerEmail(order),
+        phone: order.address.phone,
+      },
+      items: order.items.map((i) => ({
+        name: i.variantName ? `${i.name} - ${i.variantName}` : i.name,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        total: i.unitPrice * i.quantity,
+        originalUnitPrice: i.originalUnitPrice,
+      })),
+      subtotal: order.subtotal,
+      discount: order.discountAmount + order.loyaltyPointsUsed,
+      deliveryFee: order.deliveryFee,
+      totalAmount: order.totalAmount,
+    });
+  }
+
+  /** Bon de commande ou facture : le client, l'administrateur, ou l'unique vendeur. */
+  async getPdf(
+    orderId: number,
+    user: { sub: number; role: string; vendorId: number | null },
+  ) {
+    const order = await this.findFull(orderId);
+    const allowed =
+      user.role === 'ADMIN' ||
+      order.userId === user.sub ||
+      (user.vendorId !== null &&
+        order.items.every((i) => i.vendorId === user.vendorId));
+    if (!allowed) throw new NotFoundException('Commande introuvable');
+    return this.buildPdf(order);
   }
 
   private async announceStep(order: FullOrder, step: OrderStep) {
