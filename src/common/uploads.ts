@@ -7,7 +7,7 @@ import { basename, join } from 'path';
 
 export const uploadDir = () =>
   process.env.UPLOAD_DIR || join(process.cwd(), 'uploads');
-/** Pièces d'identité des vendeurs : jamais servies sans lien signé. */
+/** Pièces d'identité des vendeurs et des livreurs : jamais servies sans lien signé. */
 export const kycDir = () =>
   process.env.KYC_UPLOAD_DIR || join(uploadDir(), 'kyc');
 
@@ -59,6 +59,12 @@ export const MAX_IMAGE_SIZE = 5 * MB;
 export const MAX_VIDEO_SIZE = 20 * MB;
 export const mediaUpload = options(uploadDir, '', MEDIA_TYPES, MAX_VIDEO_SIZE);
 export const kycUpload = options(kycDir, 'kyc-', KYC_TYPES, 5 * MB);
+
+/** Pièce d'identité et photo du livreur, envoyées ensemble avec sa signature. */
+export const courierUpload: MulterOptions = {
+  ...kycUpload,
+  limits: { fileSize: 5 * MB, files: 2, fieldSize: 400 * 1024 },
+};
 
 /** Supprime le fichier d'un média. Un fichier déjà absent n'est pas une erreur. */
 export function deleteUpload(url: string | null | undefined) {

@@ -222,7 +222,7 @@ export class EmailService {
     );
   }
 
-  sendOrderStep(email: string, order: OrderEmail, step: string) {
+  sendOrderStep(email: string, order: OrderEmail, step: string, extra = '') {
     const texts: Record<string, [string, string]> = {
       CONFIRMED: ['confirmée', 'Nous préparons votre commande.'],
       IN_TRANSIT: ['expédiée', 'Votre commande est en route.'],
@@ -247,7 +247,18 @@ export class EmailService {
       `Commande #${order.id} ${label}`,
       layout(
         `Commande #${order.id} ${label}`,
-        `<p>Bonjour ${esc(order.address.fullName)},</p><p>${text}</p>${this.itemsTable(order, step !== 'CANCELLED')}${button(`${this.siteUrl}/suivi?commande=${order.id}`, step === 'DELIVERED' ? 'Donner mon avis' : 'Suivre ma commande')}`,
+        `<p>Bonjour ${esc(order.address.fullName)},</p><p>${text}</p>${extra && `<p><strong>${esc(extra)}</strong></p>`}${this.itemsTable(order, step !== 'CANCELLED')}${button(`${this.siteUrl}/suivi?commande=${order.id}`, step === 'DELIVERED' ? 'Donner mon avis' : 'Suivre ma commande')}`,
+      ),
+    );
+  }
+
+  sendCourierNotice(email: string, title: string, text: string) {
+    return this.send(
+      email,
+      title,
+      layout(
+        esc(title),
+        `<p>${esc(text)}</p>${button(`${this.siteUrl}/livreur`, 'Ouvrir mon espace livreur')}`,
       ),
     );
   }

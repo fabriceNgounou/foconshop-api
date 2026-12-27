@@ -36,6 +36,7 @@ import { AdminLoyaltyModule } from './admin/loyalty/admin-loyalty.module';
 import { AdminReferralsModule } from './admin/referrals/admin-referrals.module';
 import { AdminNotificationsModule } from './admin/notifications/admin-notifications.module';
 import { ContactModule } from './contact/contact.module';
+import { CouriersModule } from './couriers/couriers.module';
 import { BackupModule } from './backup/backup.module';
 
 @Module({
@@ -75,6 +76,7 @@ import { BackupModule } from './backup/backup.module';
     AdminReferralsModule,
     AdminNotificationsModule,
     ContactModule,
+    CouriersModule,
     BackupModule,
   ],
   controllers: [AppController],

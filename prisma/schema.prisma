@@ -127,6 +127,7 @@ model User {
   Ratings        Rating[]
   Reviews        Review[]
   invoices       Invoice[]       @relation("UserInvoices")
+  courier        CourierProfile?
 
   referralsSent     Referral[] @relation("Referrer")
   referralsReceived Referral[] @relation("Referee")
@@ -410,6 +411,7 @@ model Order {
   disputes       Dispute[]
   payment        Payment?
   shipment       Shipment?
+  deliveries     Delivery[]
   invoices       Invoice[]
   Ratings        Rating[]
   reviews        Review[]
@@ -694,6 +696,110 @@ enum NotificationType {
   ORDER_CANCELLED
   NEW_MESSAGE
   ANNOUNCEMENT
+  COURIER
+}
+
+enum CourierStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum DeliveryStatus {
+  PROPOSED
+  REFUSED
+  ACCEPTED
+  PICKED_UP
+  ON_THE_WAY
+  DELIVERED
+  CANCELLED
+}
+
+/// Livreur : seul l'administrateur le valide. Ses pièces ne sortent que par lien signé.
+model CourierProfile {
+  id     Int           @id @default(autoincrement())
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int           @unique
+  status CourierStatus @default(PENDING)
+
+  fullName       String
+  phone          String
+  birthDate      String // « 1998-04-21 »
+  address        String
+  vehicle        String
+  plate          String?
+  emergencyName  String
+  emergencyPhone String
+
+  idType   String
+  idNumber String
+  idUrl    String
+  photoUrl String
+
+  // Le texte exact signé, jamais recalculé ensuite.
+  contract   Json
+  company    Json
+  signature  String
+  signedAt   DateTime
+  signedIp   String?
+  approvedAt DateTime?
+  approvedBy String?
+  note       String?
+
+  deliveries Delivery[]
+  createdAt  DateTime   @default(now())
+
+  @@index([status])
+}
+
+/// Une ligne par proposition : un nouveau livreur crée une nouvelle ligne.
+model Delivery {
+  id        Int             @id @default(autoincrement())
+  order     Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   Int
+  courier   CourierProfile? @relation(fields: [courierId], references: [id], onDelete: SetNull)
+  courierId Int? // vide = proposée à tous
+  status    DeliveryStatus  @default(PROPOSED)
+
+  // Gardés même si le livreur est supprimé
+  courierName  String?
+  courierPhone String?
+  refusedBy    Int[]   @default([])
+
+  /// Montant gagné par le livreur
+  pay          Float
+  /// Code que le client donne à la remise du colis
+  code         String
+  codeAttempts Int     @default(0)
+  problem      String?
+
+  createdAt   DateTime  @default(now())
+  acceptedAt  DateTime?
+  pickedUpAt  DateTime?
+  departedAt  DateTime?
+  deliveredAt DateTime?
+  closedAt    DateTime?
+  /// Colis rapporté après une annulation
+  returnedAt  DateTime?
+
+  /// Argent encaissé pour FoconShop, puis remis
+  cashDue        Float?
+  cashReceivedAt DateTime?
+  payPaidAt      DateTime?
+
+  @@index([orderId])
+  @@index([courierId, status])
+}
+
+/// Une seule ligne : le lien d'inscription et ce que le contrat dit de FoconShop.
+model CourierSettings {
+  id             Int     @id @default(1)
+  inviteCode     String?
+  defaultPay     Float?
+  companyName    String  @default("FoconShop")
+  companyRep     String  @default("")
+  companyAddress String  @default("")
 }
 
 model Rating {

@@ -9,6 +9,8 @@ import {
 import {
   Coupon,
   CouponType,
+  Delivery,
+  DeliveryStatus,
   DeliveryType,
   LoyaltyEntryType,
   LoyaltySource,
@@ -32,6 +34,8 @@ import {
   wishLabel,
 } from '../common/delivery';
 import { findPlace, GREATER_LIBREVILLE, isDistrict } from '../common/gabon';
+import { TAKEN, UNSETTLED } from '../couriers/settled';
+import { claimKey, isClaimKey } from './claim-key';
 import { NotificationService } from '../notifications/notification.service';
 import {
   CreateOrderDto,
@@ -48,7 +52,17 @@ type Tx = Prisma.TransactionClient;
 export type OrderActor =
   | { role: 'admin' }
   | { role: 'vendor'; vendorId: number }
-  | { role: 'client'; userId: number };
+  | { role: 'client'; userId: number }
+  | { role: 'courier'; courierId: number };
+
+/** Étapes que fait le livreur, et l'état d'où il part. */
+const COURIER_STEPS: Partial<
+  Record<OrderStep, { from: DeliveryStatus; label?: string }>
+> = {
+  IN_TRANSIT: { from: 'ACCEPTED', label: 'Colis récupéré par' },
+  OUT_FOR_DELIVERY: { from: 'PICKED_UP', label: 'En route avec' },
+  DELIVERED: { from: 'ON_THE_WAY' },
+};
 
 /** 1 point = 1 FCFA, utilisable à partir de ce solde. */
 export const MIN_LOYALTY_POINTS = 1000;
@@ -85,6 +99,18 @@ const ORDER_INCLUDE = {
   payment: true,
   shipment: { include: { events: { orderBy: { createdAt: 'asc' } } } },
   user: { select: { id: true, username: true, email: true, phone: true } },
+  // Sans le code de remise ni l'argent : le vendeur lit aussi cette liste.
+  deliveries: {
+    take: 1,
+    orderBy: { id: 'desc' },
+    select: {
+      id: true,
+      status: true,
+      courierName: true,
+      courierPhone: true,
+      pickedUpAt: true,
+    },
+  },
   // Étoiles déjà données par le client
   Ratings: { select: { productId: true, value: true } },
 } satisfies Prisma.OrderInclude;
@@ -107,12 +133,38 @@ export class OrdersService {
 
   /* ------------------------------- LECTURE -------------------------------- */
 
-  findMyOrders(userId: number) {
-    return this.prisma.order.findMany({
+  async findMyOrders(userId: number) {
+    const orders = await this.prisma.order.findMany({
       where: { userId },
       include: ORDER_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
+    const couriers = await this.couriersFor(orders);
+    return orders.map(({ deliveries: _, ...order }) => ({
+      ...order,
+      courier: couriers.get(order.id) ?? null,
+    }));
+  }
+
+  /** Ce que le client voit de son livreur : prénom, téléphone et code de remise. */
+  private async couriersFor(orders: { id: number }[]) {
+    const active = await this.prisma.delivery.findMany({
+      where: {
+        orderId: { in: orders.map((o) => o.id) },
+        status: { in: [...TAKEN] },
+      },
+      orderBy: { id: 'asc' },
+    });
+    return new Map(
+      active.map((d) => [
+        d.orderId,
+        {
+          name: d.courierName?.split(' ')[0] ?? 'Livreur',
+          phone: d.pickedUpAt ? d.courierPhone : null,
+          code: d.code,
+        },
+      ]),
+    );
   }
 
   async findOneMyOrder(orderId: number, userId: number) {
@@ -121,7 +173,8 @@ export class OrdersService {
       include: ORDER_INCLUDE,
     });
     if (!order) throw new NotFoundException('Commande introuvable');
-    return order;
+    const { deliveries: _deliveries, ...mine } = order;
+    return mine;
   }
 
   async getOrderStatus(orderId: number, userId: number) {
@@ -133,8 +186,21 @@ export class OrdersService {
     };
   }
 
+  /**
+   * Rattache au compte une commande passée sans compte. La clé n'est donnée
+   * qu'au téléphone qui a commandé : un numéro deviné ne suffit pas.
+   */
+  async claim(userId: number, orders: { id: number; key: string }[]) {
+    const mine = orders.filter((o) => isClaimKey(o.id, o.key)).map((o) => o.id);
+    const { count } = await this.prisma.order.updateMany({
+      where: { id: { in: mine }, userId: null },
+      data: { userId },
+    });
+    return { added: count };
+  }
+
   /** Suivi sans compte : il faut le numéro de commande ET le téléphone. */
-  async track(orderId: number, phone: string) {
+  async track(orderId: number, phone: string, key?: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: ORDER_INCLUDE,
@@ -144,6 +210,7 @@ export class OrdersService {
         'Aucune commande ne correspond à ce numéro et à ce téléphone',
       );
     }
+    const courier = (await this.couriersFor([order])).get(order.id);
     return {
       id: order.id,
       status: order.status,
@@ -155,6 +222,13 @@ export class OrdersService {
       prepayDelivery: order.prepayDelivery,
       wishedDay: order.wishedDay,
       wishedTime: order.wishedTime,
+      // Le livreur connaît aussi le numéro et le téléphone : ils n'ouvrent pas le code.
+      courier: courier
+        ? {
+            ...courier,
+            code: isClaimKey(orderId, key ?? '') ? courier.code : null,
+          }
+        : null,
       deliveryPaidAt: order.deliveryPaidAt,
       discountAmount: order.discountAmount + order.loyaltyPointsUsed,
       totalAmount: order.totalAmount,
@@ -179,11 +253,15 @@ export class OrdersService {
     };
   }
 
-  findAll() {
-    return this.prisma.order.findMany({
+  async findAll() {
+    const orders = await this.prisma.order.findMany({
       include: ORDER_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
+    // Pour inviter le client à créer un compte : la clé part dans son WhatsApp.
+    return orders.map((o) =>
+      o.userId ? o : { ...o, claimKey: claimKey(o.id) },
+    );
   }
 
   /** Le vendeur ne voit que ses propres articles dans une commande partagée. */
@@ -339,13 +417,15 @@ export class OrdersService {
 
   /* ------------------------------- CRÉATION ------------------------------- */
 
+  /** La clé permet d'ajouter plus tard la commande à un compte, sans la ressaisir. */
   async createGuestOrder(dto: CreateOrderDto) {
     if (dto.couponCode || dto.useLoyaltyPoints) {
       throw new BadRequestException(
         'Connectez-vous pour utiliser un code promo ou vos points',
       );
     }
-    return this.placeOrder(null, dto);
+    const order = await this.placeOrder(null, dto);
+    return { ...order, claimKey: claimKey(order.id) };
   }
 
   createAuthenticatedUserOrder(userId: number, dto: CreateOrderDto) {
@@ -592,6 +672,7 @@ export class OrdersService {
   /* -------------------------------- SUIVI --------------------------------- */
 
   async setStep(orderId: number, step: OrderStep, actor: OrderActor) {
+    let stopped: Delivery | null = null;
     await this.prisma.$transaction(async (tx) => {
       // Verrou : un double clic ne rend pas deux fois le stock ou les points.
       await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
@@ -601,6 +682,29 @@ export class OrdersService {
       });
       if (!order) throw new NotFoundException('Commande introuvable');
       this.assertCanAct(order, actor);
+      const delivery = await tx.delivery.findFirst({
+        where: { orderId, status: { in: ['PROPOSED', ...TAKEN] } },
+        orderBy: { id: 'desc' },
+      });
+      if (actor.role === 'courier') {
+        if (!delivery || delivery.courierId !== actor.courierId) {
+          throw new NotFoundException('Livraison introuvable');
+        }
+        if (COURIER_STEPS[step]?.from !== delivery.status) {
+          throw new BadRequestException(
+            'Suivez les étapes dans l’ordre : colis récupéré, en route, livré',
+          );
+        }
+      }
+      if (
+        actor.role === 'vendor' &&
+        step === 'DELIVERED' &&
+        delivery?.pickedUpAt
+      ) {
+        throw new ForbiddenException(
+          'Un livreur a ce colis : lui ou l’administrateur confirme la livraison',
+        );
+      }
 
       if (order.status === OrderStatus.CANCELLED) {
         throw new BadRequestException('Cette commande est déjà annulée');
@@ -630,7 +734,15 @@ export class OrdersService {
             'Seul un administrateur peut annuler une commande payée',
           );
         }
-        return this.cancel(tx, order, current === RANK.DELIVERED);
+        await this.cancel(tx, order, current === RANK.DELIVERED);
+        if (delivery) {
+          stopped = delivery;
+          await tx.delivery.update({
+            where: { id: delivery.id },
+            data: { status: 'CANCELLED', closedAt: new Date() },
+          });
+        }
+        return;
       }
 
       if (actor.role === 'client') {
@@ -639,19 +751,33 @@ export class OrdersService {
         );
       }
       const target = step === 'CONFIRMED' ? RANK.CREATED : RANK[step];
-      if (target <= current) {
+      // Le vendeur a pu cocher l'étape avant le livreur.
+      const late = target <= current;
+      if (late && actor.role !== 'courier') {
         throw new BadRequestException(
           `Cette commande a déjà passé l'étape « ${STEP_LABELS[step]} »`,
         );
       }
 
-      const event = { label: STEP_LABELS[step] };
-      const status = step === 'CONFIRMED' ? ShipmentStatus.CREATED : step;
+      const event = {
+        label:
+          actor.role === 'courier' && step !== 'DELIVERED'
+            ? `${COURIER_STEPS[step]?.label} ${delivery?.courierName?.split(' ')[0]}`
+            : STEP_LABELS[step],
+      };
+      const status = late
+        ? order.shipment!.status
+        : step === 'CONFIRMED'
+          ? ShipmentStatus.CREATED
+          : step;
       await tx.shipment.upsert({
         where: { orderId },
         create: { orderId, status, events: { create: event } },
         update: { status, events: { create: event } },
       });
+      if (delivery && (actor.role === 'courier' || step === 'DELIVERED')) {
+        await this.advanceDelivery(tx, delivery, order, step);
+      }
       if (step === 'DELIVERED') return this.complete(tx, order);
       if (order.status === OrderStatus.PENDING) {
         await tx.order.update({
@@ -662,11 +788,41 @@ export class OrdersService {
     });
 
     const order = await this.findFull(orderId);
-    void this.announceStep(order, step);
+    void this.announceStep(order, step, stopped);
     return order;
   }
 
-  private assertCanAct(
+  private async advanceDelivery(
+    tx: Tx,
+    delivery: Delivery,
+    order: {
+      totalAmount: number;
+      deliveryFee: number | null;
+      deliveryPaidAt: Date | null;
+    },
+    step: OrderStep,
+  ) {
+    const now = new Date();
+    const data: Prisma.DeliveryUpdateInput =
+      step === 'IN_TRANSIT'
+        ? { status: 'PICKED_UP', pickedUpAt: now }
+        : step === 'OUT_FOR_DELIVERY'
+          ? { status: 'ON_THE_WAY', departedAt: now }
+          : delivery.pickedUpAt
+            ? {
+                status: 'DELIVERED',
+                deliveredAt: now,
+                closedAt: now,
+                cashDue:
+                  order.totalAmount -
+                  (order.deliveryPaidAt ? (order.deliveryFee ?? 0) : 0),
+              }
+            : // L'administrateur a livré lui-même, sans ce livreur.
+              { status: 'CANCELLED', closedAt: now };
+    await tx.delivery.update({ where: { id: delivery.id }, data });
+  }
+
+  assertCanAct(
     order: { userId: number | null; items: { vendorId: number | null }[] },
     actor: OrderActor,
   ) {
@@ -925,6 +1081,14 @@ export class OrdersService {
       include: { shipment: true },
     });
     if (!order) throw new NotFoundException('Commande introuvable');
+    const open = await this.prisma.delivery.findFirst({
+      where: { orderId, ...UNSETTLED },
+    });
+    if (open) {
+      throw new BadRequestException(
+        `Le livreur ${open.courierName} a encore ce colis, son argent ou son paiement à régler`,
+      );
+    }
     // Une commande encore en cours rend d'abord son stock et ses points.
     if (
       order.status === OrderStatus.PENDING ||
@@ -1055,11 +1219,31 @@ export class OrdersService {
     return this.buildPdf(order);
   }
 
-  private async announceStep(order: FullOrder, step: OrderStep) {
+  private async announceStep(
+    order: FullOrder,
+    step: OrderStep,
+    stopped: Delivery | null,
+  ) {
     try {
-      await this.notificationService.notifyOrderStep(order, step);
+      if (stopped?.courierId) {
+        await this.notificationService.notifyCourier(stopped.courierId, {
+          title: `Commande #${order.id} annulée`,
+          message: stopped.pickedUpAt
+            ? 'Ne la livrez pas et rapportez le colis.'
+            : 'Vous n’avez plus à la livrer.',
+        });
+      }
+      const courier =
+        step === 'OUT_FOR_DELIVERY' &&
+        (await this.couriersFor([order])).get(order.id);
+      const extra = courier
+        ? `Votre livreur : ${courier.name}. Donnez-lui le code ${courier.code} seulement quand vous avez votre colis.`
+        : '';
+      await this.notificationService.notifyOrderStep(order, step, extra);
       const email = this.customerEmail(order);
-      if (email) await this.emailService.sendOrderStep(email, order, step);
+      if (email) {
+        await this.emailService.sendOrderStep(email, order, step, extra);
+      }
     } catch (error) {
       this.logger.error(
         `Commande ${order.id} : annonce « ${step} » en échec`,

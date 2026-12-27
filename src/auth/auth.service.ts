@@ -193,6 +193,15 @@ export class AuthService {
       },
     });
 
+    // L'adresse vient d'être vérifiée : ses commandes sans compte la rejoignent.
+    await this.prisma.order.updateMany({
+      where: {
+        userId: null,
+        guestEmail: { equals: user.email, mode: 'insensitive' },
+      },
+      data: { userId: user.id },
+    });
+
     // Supprimer l'enregistrement temporaire
     await this.prisma.pendingRegistration.delete({
       where: { email: dto.email },
@@ -256,6 +265,7 @@ export class AuthService {
     where: { email: dto.email },
     include: {
       vendor: true,
+      courier: { select: { status: true } },
     },
   });
 
@@ -296,6 +306,7 @@ export class AuthService {
       email: user.email,
       role: user.role,
       vendorId,
+      courierStatus: user.courier?.status ?? null,
     },
   };
 }
