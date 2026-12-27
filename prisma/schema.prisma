@@ -139,6 +139,7 @@ model PendingRegistration {
   password  String
   otpCode   String
   otpExpiry DateTime
+  attempts  Int      @default(0) // essais du code, voir MAX_OTP_ATTEMPTS
   createdAt DateTime @default(now())
 
   @@index([email])
@@ -150,6 +151,7 @@ model PasswordReset {
   otpCode   String
   otpExpiry DateTime
   isUsed    Boolean  @default(false)
+  attempts  Int      @default(0) // essais du code, voir MAX_OTP_ATTEMPTS
   createdAt DateTime @default(now())
 
   @@index([email])
