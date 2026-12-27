@@ -1,208 +1,268 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
 
+interface OrderEmail {
+  id: number;
+  subtotal: number | null;
+  deliveryFee: number | null;
+  discountAmount: number;
+  loyaltyPointsUsed: number;
+  totalAmount: number;
+  address: {
+    fullName: string;
+    phone: string;
+    city: string;
+    addressLine: string;
+  };
+  items: {
+    name: string;
+    variantName: string | null;
+    quantity: number;
+    unitPrice: number;
+  }[];
+}
+
+const ORANGE = '#f97316';
+
+/** Tout texte saisi par un client passe par ici avant d'entrer dans un e-mail. */
+const esc = (text: string) =>
+  text.replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
+        c
+      ]!,
+  );
+const money = (amount: number) =>
+  `${Math.round(amount)
+    .toString()
+    .replace(/\B(?=(\d{3})+$)/g, ' ')} FCFA`;
+
+const layout = (title: string, body: string) => `
+  <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#333">
+    <h2 style="color:${ORANGE};margin-top:0">${title}</h2>
+    ${body}
+    <p style="margin-top:32px;color:#888;font-size:12px">FoconShop · Paiement à la livraison</p>
+  </div>`;
+const button = (url: string, label: string) =>
+  `<p style="margin-top:24px"><a href="${url}" style="background:${ORANGE};color:#fff;padding:12px 24px;text-decoration:none;border-radius:24px;display:inline-block">${label}</a></p>`;
+const code = (value: string) =>
+  `<p style="font-size:34px;letter-spacing:8px;font-weight:bold;text-align:center;color:${ORANGE}">${value}</p><p>Ce code expire dans 10 minutes.</p>`;
+
 @Injectable()
 export class EmailService {
-  private resend: Resend;
+  private readonly logger = new Logger(EmailService.name);
+  private readonly resend: Resend;
+  private readonly siteUrl: string;
 
-  constructor(private configService: ConfigService) {
-    const apiKey = this.configService.get<string>('RESEND_API_KEY');
-    this.resend = new Resend(apiKey);
+  constructor(configService: ConfigService) {
+    this.resend = new Resend(configService.get<string>('RESEND_API_KEY'));
+    this.siteUrl =
+      configService.get<string>('SITE_URL') ?? 'https://www.foconshop.com';
   }
 
-  async sendOtpEmail(email: string, otpCode: string) {
-    try {
-      await this.resend.emails.send({
-        from: 'FoconShop <noreply@foconshop.com>', 
-        to: email,
-        subject: 'Code de vérification - Inscription',
-        html: `
-          <div style="font-family: Arial, sans-serif; padding: 20px;">
-            <h2>Bienvenue !</h2>
-            <p>Votre code de vérification est :</p>
-            <h1 style="color: #4CAF50; font-size: 32px; letter-spacing: 5px;">${otpCode}</h1>
-            <p>Ce code expire dans 10 minutes.</p>
-            <p style="color: #666; font-size: 12px;">Si vous n'avez pas demandé ce code, ignorez cet email.</p>
-          </div>
-        `,
-      });
-    } catch (error) {
-      console.error('❌ Erreur envoi email OTP:', error);
-      throw error;
-    }
+  /** Resend signale ses refus dans `error` sans lever d'exception. */
+  private async send(
+    to: string,
+    subject: string,
+    html: string,
+    extra: {
+      from?: string;
+      replyTo?: string;
+      attachments?: { filename: string; content: Buffer }[];
+    } = {},
+  ) {
+    const { error } = await this.resend.emails.send({
+      from: 'FoconShop <noreply@foconshop.com>',
+      to,
+      subject,
+      html,
+      ...extra,
+    });
+    if (error) throw new Error(`E-mail non envoyé : ${error.message}`);
   }
 
-  async sendPasswordResetOtp(email: string, otpCode: string) {
-    try {
-      await this.resend.emails.send({
-        from: 'FoconShop <noreply@foconshop.com>', 
-        to: email,
-        subject: 'Réinitialisation de mot de passe',
-        html: `
-          <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto;">
-            <div style="background-color: #f8f9fa; padding: 20px; border-radius: 10px;">
-              <h2 style="color: #333; margin-top: 0;">Réinitialisation de mot de passe</h2>
-              <p style="color: #666; font-size: 16px;">
-                Vous avez demandé la réinitialisation de votre mot de passe.
-              </p>
-              <p style="color: #666; font-size: 16px;">
-                Votre code de vérification est :
-              </p>
-              <div style="background-color: white; padding: 20px; border-radius: 8px; text-align: center; margin: 20px 0;">
-                <h1 style="color: #FF5722; font-size: 36px; letter-spacing: 8px; margin: 0;">${otpCode}</h1>
-              </div>
-              <p style="color: #666; font-size: 14px;">
-                ⏱️ Ce code expire dans <strong>10 minutes</strong>.
-              </p>
-              <div style="background-color: #fff3cd; border-left: 4px solid #ffc107; padding: 15px; margin-top: 20px; border-radius: 4px;">
-                <p style="color: #856404; margin: 0; font-size: 14px;">
-                  ⚠️ <strong>Attention :</strong> Si vous n'avez pas demandé cette réinitialisation, 
-                  ignorez cet email et votre mot de passe restera inchangé.
-                </p>
-              </div>
-            </div>
-          </div>
-        `,
-      });
-    } catch (error) {
-      console.error('❌ Erreur envoi email reset:', error);
-      throw error;
-    }
+  sendOtpEmail(email: string, otpCode: string) {
+    return this.send(
+      email,
+      'Code de vérification - Inscription',
+      layout(
+        'Bienvenue !',
+        `<p>Votre code de vérification est :</p>${code(otpCode)}<p style="color:#666;font-size:12px">Si vous n'avez pas demandé ce code, ignorez cet e-mail.</p>`,
+      ),
+    );
+  }
+
+  sendPasswordResetOtp(email: string, otpCode: string) {
+    return this.send(
+      email,
+      'Réinitialisation de mot de passe',
+      layout(
+        'Réinitialisation de mot de passe',
+        `<p>Votre code de vérification est :</p>${code(otpCode)}<p>Si vous n'avez rien demandé, ignorez cet e-mail : votre mot de passe reste inchangé.</p>`,
+      ),
+    );
   }
 
   async sendPasswordResetConfirmation(email: string) {
     try {
-      await this.resend.emails.send({
-        from: 'FoconShop <noreply@foconshop.com>',
-        to: email,
-        subject: 'Mot de passe modifié avec succès',
-        html: `
-          <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto;">
-            <div style="background-color: #f8f9fa; padding: 20px; border-radius: 10px;">
-              <h2 style="color: #333; margin-top: 0;">✅ Mot de passe modifié</h2>
-              <p style="color: #666; font-size: 16px;">
-                Votre mot de passe a été modifié avec succès.
-              </p>
-              <p style="color: #666; font-size: 16px;">
-                Vous pouvez maintenant vous connecter avec votre nouveau mot de passe.
-              </p>
-              <div style="background-color: #d4edda; border-left: 4px solid #28a745; padding: 15px; margin-top: 20px; border-radius: 4px;">
-                <p style="color: #155724; margin: 0; font-size: 14px;">
-                  🔒 <strong>Sécurité :</strong> Si vous n'êtes pas à l'origine de ce changement, 
-                  contactez immédiatement notre support.
-                </p>
-              </div>
-            </div>
-          </div>
-        `,
-      });
+      await this.send(
+        email,
+        'Mot de passe modifié avec succès',
+        layout(
+          'Mot de passe modifié',
+          "<p>Vous pouvez vous connecter avec votre nouveau mot de passe.</p><p>Si vous n'êtes pas à l'origine de ce changement, contactez-nous tout de suite.</p>",
+        ),
+      );
     } catch (error) {
-      console.error('❌ Erreur envoi confirmation:', error);
-      throw error;
+      // Le mot de passe est déjà changé : ne pas faire croire à un échec.
+      this.logger.error('Confirmation de mot de passe non envoyée', error);
     }
   }
 
-  async sendInvoiceEmail(
-  email: string,
-  invoiceRef: string,
-  pdfBuffer: Buffer
-) {
-  await this.resend.emails.send({
-    from: 'FoconShop <billing@foconshop.com>',
-    to: email,
-    subject: `Votre facture ${invoiceRef}`,
-    html: `
-      <p>Bonjour,</p>
-      <p>Veuillez trouver en pièce jointe votre facture.</p>
-      <p>Merci pour votre commande chez <strong>Foconshop</strong>.</p>
-    `,
-    attachments: [
+  private itemsTable(order: OrderEmail, withTotals: boolean) {
+    const row = (label: string, value: string, bold = false) =>
+      `<tr><td style="padding:6px 0;${bold ? 'font-weight:bold' : ''}">${label}</td><td style="padding:6px 0;text-align:right;${bold ? 'font-weight:bold' : ''}">${value}</td></tr>`;
+    const items = order.items
+      .map((i) =>
+        row(
+          `${i.quantity} × ${esc(i.name)}${i.variantName ? `<br><strong>Modèle : ${esc(i.variantName)}</strong>` : ''}`,
+          money(i.unitPrice * i.quantity),
+        ),
+      )
+      .join('');
+    const discount = order.discountAmount + order.loyaltyPointsUsed;
+    const totals = withTotals
+      ? (discount ? row('Réduction', `- ${money(discount)}`) : '') +
+        row(
+          'Livraison',
+          order.deliveryFee === null
+            ? 'à confirmer par téléphone'
+            : money(order.deliveryFee),
+        ) +
+        row('Total à payer à la livraison', money(order.totalAmount), true)
+      : '';
+    return `<table style="width:100%;border-collapse:collapse;border-top:1px solid #eee;margin-top:16px">${items}${totals}</table>`;
+  }
+
+  sendOrderConfirmation(email: string, order: OrderEmail, invoice: Buffer) {
+    return this.send(
+      email,
+      `Commande #${order.id} reçue`,
+      layout(
+        `Merci ${esc(order.address.fullName)} !`,
+        `<p>Votre commande #${order.id} est enregistrée. Nous vous appelons au <strong>${esc(order.address.phone)}</strong> pour organiser la livraison. Vous payez à la réception.</p>${this.itemsTable(order, true)}${button(`${this.siteUrl}/suivi?commande=${order.id}`, 'Suivre ma commande')}`,
+      ),
       {
-        filename: `${invoiceRef}.pdf`,
-        content: pdfBuffer,
+        from: 'FoconShop <billing@foconshop.com>',
+        attachments: [
+          { filename: `Commande-${order.id}.pdf`, content: invoice },
+        ],
       },
-    ],
-  });
-}
-
-async sendCartReminderEmail(
-  to: string,
-  items: {
-    name: string;
-    quantity: number;
-    unitPrice?: number;
-  }[],
-) {
-  if (!to) {
-    throw new Error('Email destinataire manquant');
+    );
   }
 
-  const itemsHtml = items
-    .map(
-      (item) => `
-        <tr>
-          <td style="padding:8px;border:1px solid #ddd;">${item.name}</td>
-          <td style="padding:8px;border:1px solid #ddd;text-align:center;">${item.quantity}</td>
-          <td style="padding:8px;border:1px solid #ddd;text-align:right;">
-            ${item.unitPrice ? item.unitPrice + ' FCFA' : '-'}
-          </td>
-        </tr>
-      `,
-    )
-    .join('');
+  /** `isAdmin` : seul l'administrateur voit le total de toute la commande. */
+  sendNewOrderAlert(email: string, order: OrderEmail, isAdmin: boolean) {
+    const { fullName, phone, city, addressLine } = order.address;
+    const place = [addressLine, city].filter(Boolean).join(', ');
+    return this.send(
+      email,
+      `Nouvelle commande #${order.id}`,
+      layout(
+        `Nouvelle commande #${order.id}`,
+        `<p><strong>${esc(fullName)}</strong><br><a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a><br>${place ? esc(place) : 'Adresse à demander au client'}</p>${this.itemsTable(order, isAdmin)}${button(`${this.siteUrl}/${isAdmin ? 'admin' : 'vendeur'}/commandes`, 'Ouvrir la commande')}`,
+      ),
+    );
+  }
 
-  const htmlContent = `
-    <div style="font-family: Arial, sans-serif; max-width:600px; margin:auto;">
-      <h2 style="color:#333;">🛒 Vous avez oublié des articles !</h2>
+  sendOrderStep(email: string, order: OrderEmail, step: string) {
+    const texts: Record<string, [string, string]> = {
+      CONFIRMED: ['confirmée', 'Nous préparons votre commande.'],
+      IN_TRANSIT: ['expédiée', 'Votre commande est en route.'],
+      OUT_FOR_DELIVERY: [
+        'en cours de livraison',
+        `Le livreur arrive. Préparez ${money(order.totalAmount)} et gardez votre téléphone près de vous.`,
+      ],
+      DELIVERED: ['livrée', 'Merci pour votre confiance !'],
+      CANCELLED: [
+        'annulée',
+        'Votre commande est annulée. Vous n’avez rien à payer.',
+      ],
+    };
+    const [label, text] = texts[step];
+    return this.send(
+      email,
+      `Commande #${order.id} ${label}`,
+      layout(
+        `Commande #${order.id} ${label}`,
+        `<p>Bonjour ${esc(order.address.fullName)},</p><p>${text}</p>${this.itemsTable(order, step !== 'CANCELLED')}${button(`${this.siteUrl}/suivi?commande=${order.id}`, 'Suivre ma commande')}`,
+      ),
+    );
+  }
 
-      <p>Bonjour,</p>
-
-      <p>
-        Vous avez ajouté des articles à votre panier mais vous n'avez pas finalisé votre commande.
-      </p>
-
-      <table style="width:100%; border-collapse: collapse; margin-top:20px;">
-        <thead>
-          <tr style="background-color:#f5f5f5;">
-            <th style="padding:8px;border:1px solid #ddd;">Produit</th>
-            <th style="padding:8px;border:1px solid #ddd;">Quantité</th>
-            <th style="padding:8px;border:1px solid #ddd;">Prix</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${itemsHtml}
-        </tbody>
-      </table>
-
-      <p style="margin-top:20px;">
-        👉 Revenez finaliser votre commande avant rupture de stock !
-      </p>
-
-      <div style="margin-top:30px;">
-        <a href="https://foconshop.com/panier"
-           style="background-color:#007bff;color:white;padding:10px 20px;text-decoration:none;border-radius:5px;">
-          Reprendre mon panier
-        </a>
-      </div>
-
-      <p style="margin-top:30px;color:#888;font-size:12px;">
-        Foconshop - Votre marketplace de confiance
-      </p>
-    </div>
-  `;
-
-  try {
-    await this.resend.emails.send({
-      from: 'FoconShop <noreply@foconshop.com>',
+  sendCartReminderEmail(
+    to: string,
+    items: { name: string; quantity: number; unitPrice: number }[],
+  ) {
+    const rows = items
+      .map(
+        (i) =>
+          `<li>${i.quantity} × ${esc(i.name)} : ${money(i.unitPrice * i.quantity)}</li>`,
+      )
+      .join('');
+    return this.send(
       to,
-      subject: '🛒 Rappel : vos articles vous attendent',
-      html: htmlContent,
-    });
-
-    console.log(`📧 Cart reminder envoyé à ${to}`);
-  } catch (error) {
-    console.error('❌ Erreur envoi cart reminder:', error);
+      'Vos articles vous attendent',
+      layout(
+        'Vous avez oublié des articles',
+        `<p>Votre panier contient :</p><ul>${rows}</ul><p>Commandez maintenant et payez à la livraison.</p>${button(`${this.siteUrl}/panier`, 'Reprendre mon panier')}`,
+      ),
+    );
   }
-}
+
+  sendContactAlert(
+    to: string,
+    contact: {
+      name: string;
+      phone: string | null;
+      email: string | null;
+      message: string;
+    },
+  ) {
+    return this.send(
+      to,
+      `Message de ${contact.name.replace(/[\r\n]+/g, ' ')}`,
+      layout(
+        'Nouveau message',
+        `<p><strong>${esc(contact.name)}</strong><br>${esc([contact.phone, contact.email].filter(Boolean).join(' · '))}</p><p style="white-space:pre-wrap">${esc(contact.message)}</p>${button(`${this.siteUrl}/admin/messages`, 'Répondre')}`,
+      ),
+      contact.email ? { replyTo: contact.email } : {},
+    );
+  }
+
+  sendContactReply(to: string, name: string, question: string, reply: string) {
+    return this.send(
+      to,
+      'Réponse de FoconShop',
+      layout(
+        `Bonjour ${esc(name)},`,
+        `<p style="white-space:pre-wrap">${esc(reply)}</p><p style="border-left:3px solid #ddd;padding-left:12px;color:#777;white-space:pre-wrap">${esc(question)}</p>`,
+      ),
+    );
+  }
+
+  sendShopDecision(to: string, shop: string, approved: boolean) {
+    return this.send(
+      to,
+      approved ? 'Votre boutique est ouverte' : 'Votre boutique est suspendue',
+      layout(
+        esc(shop),
+        approved
+          ? `<p>Votre boutique est validée. Vous pouvez mettre vos produits en ligne.</p>${button(`${this.siteUrl}/vendeur/dashboard`, 'Ouvrir ma boutique')}`
+          : '<p>Votre boutique n’est pas validée pour le moment. Écrivez-nous pour en savoir plus.</p>',
+      ),
+    );
+  }
 }

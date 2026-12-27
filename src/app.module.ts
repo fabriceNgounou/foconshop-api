@@ -22,7 +22,6 @@ import { ReturnsModule } from './returns/returns.module';
 import { DisputeModule } from './disputes/disputes.module';
 import { ResolutionsModule } from './resolutions/resolutions.module';
 import { MetricsModule } from './admin/metrics/metrics.module';
-import { AdminVendorModule } from './admin/admin-vendor/admin-vendor.module';
 import { AdminOrderModule } from './admin/admin-order/admin-order.module';
 import { AdminModule } from './admin/admin.module';
 import { InvoiceModule } from './invoice/invoice.module';
@@ -30,24 +29,24 @@ import { AdminInvoicesModule } from './admin/invoices/admin-invoices.module';
 import { SocialProofModule } from './social-proof/social-proof.module';
 import { PromotionModule } from './promotion/promotion.module';
 import { NotificationModule } from './notifications/notification.module';
-import {ReviewsModule} from './review/review.module';
-import {ScheduleModule} from "@nestjs/schedule";
+import { ReviewsModule } from './review/review.module';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AdminCouponsModule } from './admin/coupons/admin-coupons.module';
 import { AdminLoyaltyModule } from './admin/loyalty/admin-loyalty.module';
 import { AdminReferralsModule } from './admin/referrals/admin-referrals.module';
 import { AdminNotificationsModule } from './admin/notifications/admin-notifications.module';
-
-
+import { ContactModule } from './contact/contact.module';
 
 @Module({
-  imports: [ConfigModule.forRoot({ isGlobal: true }),
-     ScheduleModule.forRoot(),
-     PrismaModule,
-     AuthModule,
-     ProductModule,
-     VendorModule,
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),
+    ScheduleModule.forRoot(),
+    PrismaModule,
+    AuthModule,
+    ProductModule,
+    VendorModule,
     CategoryModule,
-     ProductVariantModule,
+    ProductVariantModule,
     MediaModule,
     CartModule,
     CheckoutModule,
@@ -62,7 +61,6 @@ import { AdminNotificationsModule } from './admin/notifications/admin-notificati
     DisputeModule,
     ResolutionsModule,
     MetricsModule,
-    AdminVendorModule,
     AdminOrderModule,
     AdminModule,
     InvoiceModule,
@@ -75,8 +73,9 @@ import { AdminNotificationsModule } from './admin/notifications/admin-notificati
     AdminLoyaltyModule,
     AdminReferralsModule,
     AdminNotificationsModule,
+    ContactModule,
   ],
   controllers: [AppController],
-  providers: [AppService,],
+  providers: [AppService],
 })
 export class AppModule {}

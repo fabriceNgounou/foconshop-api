@@ -1,4 +1,3 @@
-
 // src/media/media.controller.ts
 import {
   Controller,
@@ -15,44 +14,23 @@ import {
 } from '@nestjs/common';
 
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname, join } from 'path';
-import * as fs from 'fs';
+import { shopAccess } from '../common/shop-access';
+import { deleteUpload, mediaUpload } from '../common/uploads';
 
 import { MediaService } from './media.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
 import { MediaType } from '@prisma/client';
 
+/** Efface le fichier reçu quand l'enregistrement est refusé. */
+const discard = (file: Express.Multer.File) => (error: unknown) => {
+  deleteUpload(`/uploads/${file.filename}`);
+  throw error;
+};
+
 @Controller('media')
 export class MediaController {
   constructor(private readonly mediaService: MediaService) {}
-
-  /* -------------------------------------------------------------------------- */
-  /*                            CONFIG UPLOAD                                   */
-  /* -------------------------------------------------------------------------- */
-
-  private static storage = diskStorage({
-    destination: (req, file, cb) => {
-      const uploadDir =
-        process.env.UPLOAD_DIR || join(process.cwd(), 'uploads');
-
-      if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-      }
-
-      cb(null, uploadDir);
-    },
-    filename: (_, file, cb) => {
-      const uniqueName =
-        Date.now() +
-        '-' +
-        Math.round(Math.random() * 1e9) +
-        extname(file.originalname);
-
-      cb(null, uniqueName);
-    },
-  });
 
   private getMediaType(file: Express.Multer.File): MediaType {
     if (file.mimetype.startsWith('image/')) return MediaType.IMAGE;
@@ -67,7 +45,7 @@ export class MediaController {
 
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Post('products/:productId')
-  @UseInterceptors(FileInterceptor('file', { storage: MediaController.storage }))
+  @UseInterceptors(FileInterceptor('file', mediaUpload))
   async uploadProductMedia(
     @Param('productId') productId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -75,18 +53,20 @@ export class MediaController {
   ) {
     if (!file) throw new BadRequestException('Fichier requis');
 
-    return this.mediaService.addProductMedia(
-      Number(productId),
-      req.user.vendorId,
-      `/uploads/${file.filename}`,
-      this.getMediaType(file),
-      file.size,
-    );
+    return this.mediaService
+      .addProductMedia(
+        Number(productId),
+        shopAccess(req.user),
+        `/uploads/${file.filename}`,
+        this.getMediaType(file),
+        file.size,
+      )
+      .catch(discard(file));
   }
 
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Patch(':mediaId')
-  @UseInterceptors(FileInterceptor('file', { storage: MediaController.storage }))
+  @UseInterceptors(FileInterceptor('file', mediaUpload))
   async updateProductMedia(
     @Param('mediaId') mediaId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -94,13 +74,15 @@ export class MediaController {
   ) {
     if (!file) throw new BadRequestException('Fichier requis');
 
-    return this.mediaService.updateProductMedia(
-      Number(mediaId),
-      req.user.vendorId,
-      `/uploads/${file.filename}`,
-      this.getMediaType(file),
-      file.size,
-    );
+    return this.mediaService
+      .updateProductMedia(
+        Number(mediaId),
+        shopAccess(req.user),
+        `/uploads/${file.filename}`,
+        this.getMediaType(file),
+        file.size,
+      )
+      .catch(discard(file));
   }
 
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
@@ -108,7 +90,7 @@ export class MediaController {
   deleteProductMedia(@Param('mediaId') id: string, @Req() req: any) {
     return this.mediaService.deleteProductMedia(
       Number(id),
-      req.user.vendorId,
+      shopAccess(req.user),
     );
   }
 
@@ -123,7 +105,7 @@ export class MediaController {
 
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Post('variants/:variantId')
-  @UseInterceptors(FileInterceptor('file', { storage: MediaController.storage }))
+  @UseInterceptors(FileInterceptor('file', mediaUpload))
   async uploadVariantMedia(
     @Param('variantId') variantId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -131,18 +113,20 @@ export class MediaController {
   ) {
     if (!file) throw new BadRequestException('Fichier requis');
 
-    return this.mediaService.addVariantMedia(
-      Number(variantId),
-      req.user.vendorId,
-      `/uploads/${file.filename}`,
-      this.getMediaType(file),
-      file.size,
-    );
+    return this.mediaService
+      .addVariantMedia(
+        Number(variantId),
+        shopAccess(req.user),
+        `/uploads/${file.filename}`,
+        this.getMediaType(file),
+        file.size,
+      )
+      .catch(discard(file));
   }
 
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Patch('variants/:mediaId')
-  @UseInterceptors(FileInterceptor('file', { storage: MediaController.storage }))
+  @UseInterceptors(FileInterceptor('file', mediaUpload))
   async updateVariantMedia(
     @Param('mediaId') mediaId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -150,13 +134,15 @@ export class MediaController {
   ) {
     if (!file) throw new BadRequestException('Fichier requis');
 
-    return this.mediaService.updateVariantMedia(
-      Number(mediaId),
-      req.user.vendorId,
-      `/uploads/${file.filename}`,
-      this.getMediaType(file),
-      file.size,
-    );
+    return this.mediaService
+      .updateVariantMedia(
+        Number(mediaId),
+        shopAccess(req.user),
+        `/uploads/${file.filename}`,
+        this.getMediaType(file),
+        file.size,
+      )
+      .catch(discard(file));
   }
 
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
@@ -164,7 +150,7 @@ export class MediaController {
   deleteVariantMedia(@Param('mediaId') id: string, @Req() req: any) {
     return this.mediaService.deleteVariantMedia(
       Number(id),
-      req.user.vendorId,
+      shopAccess(req.user),
     );
   }
 

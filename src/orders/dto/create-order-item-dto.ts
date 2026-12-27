@@ -1,11 +1,16 @@
 // src/orders/dto/create-order.dto.ts
 import {
-  IsInt,
-  IsPositive,
-  IsString,
-  IsOptional,
+  ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEmail,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -16,21 +21,38 @@ export class CreateOrderItemDto {
   variantId: number;
 
   @IsInt()
-  @IsPositive()
+  @Min(1)
+  @Max(99)
   quantity: number;
+}
+
+export class QuoteOrderDto {
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Votre panier est vide' })
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => CreateOrderItemDto)
+  items: CreateOrderItemDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  city?: string;
 }
 
 export class CreateOrderDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   guestName?: string;
 
   @IsOptional()
-  @IsEmail()
+  @IsEmail({}, { message: 'Adresse e-mail invalide' })
   guestEmail?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(30)
   guestPhone?: string;
 
   @ValidateNested()
@@ -38,7 +60,18 @@ export class CreateOrderDto {
   address: CreateGuestAddressDto;
 
   @IsArray()
+  @ArrayMinSize(1, { message: 'Votre panier est vide' })
+  @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => CreateOrderItemDto)
   items: CreateOrderItemDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  couponCode?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  useLoyaltyPoints?: boolean;
 }

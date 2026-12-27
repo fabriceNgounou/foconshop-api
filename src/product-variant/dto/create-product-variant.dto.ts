@@ -1,5 +1,12 @@
 // src/product-variant/dto/create-product-variant.dto.ts
-import { IsInt, IsNotEmpty, IsNumber, IsString, Min } from 'class-validator';
+import {
+  IsInt,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+} from 'class-validator';
 
 export class CreateProductVariantDto {
   @IsString()
@@ -14,13 +21,13 @@ export class CreateProductVariantDto {
   @Min(0)
   stock: number;
 
+  @IsOptional()
   @IsInt()
   @Min(0)
-  intraCityDeliveryFee: number;
+  intraCityDeliveryFee?: number;
 
+  @IsOptional()
   @IsInt()
   @Min(0)
-  interCityDeliveryFee: number;
-
-
+  interCityDeliveryFee?: number;
 }

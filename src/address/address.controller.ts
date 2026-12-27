@@ -1,6 +1,9 @@
 // src/address/address.controller.ts
 import {
   Controller,
+  Delete,
+  Param,
+  ParseIntPipe,
   Post,
   Get,
   Body,
@@ -34,5 +37,10 @@ export class AddressController {
   findMyAddresses(@Req() req: any) {
     const userId = req.user.sub;
     return this.addressService.findMyAddresses(userId);
+  }
+
+  @Delete(':id')
+  remove(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
+    return this.addressService.remove(req.user.sub, id);
   }
 }

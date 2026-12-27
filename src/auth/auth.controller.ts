@@ -17,22 +17,27 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { VerifyResetOtpDto } from './dto/verify-reset-otp.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { RateLimit, RateLimitGuard } from '../common/rate-limit.guard';
 
 @Controller('auth')
+@UseGuards(RateLimitGuard)
 export class AuthController {
   constructor(private authService: AuthService) {}
 
   // ========== INSCRIPTION ==========
+  @RateLimit(6, 15 * 60)
   @Post('register/initiate')
   async initiateRegister(@Body() dto: InitiateRegisterDto) {
     return this.authService.initiateRegister(dto);
   }
 
+  @RateLimit(15, 15 * 60)
   @Post('register/verify')
   async verifyOtpAndRegister(@Body() dto: VerifyOtpDto) {
     return this.authService.verifyOtpAndRegister(dto);
   }
 
+  @RateLimit(6, 15 * 60)
   @Post('register/resend-otp')
   async resendOtp(@Body('email') email: string) {
     return this.authService.resendOtp(email);
@@ -40,6 +45,7 @@ export class AuthController {
 
   // ========== CONNEXION ==========
   @HttpCode(HttpStatus.OK)
+  @RateLimit(10, 15 * 60)
   @Post('login')
   async login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
@@ -52,10 +58,11 @@ export class AuthController {
   }
 
   // ========== RÉINITIALISATION MOT DE PASSE ==========
-  
+
   /**
    * Étape 1 : Demander un code de réinitialisation
    */
+  @RateLimit(6, 15 * 60)
   @Post('password/forgot')
   @HttpCode(HttpStatus.OK)
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
@@ -65,6 +72,7 @@ export class AuthController {
   /**
    * Étape 2 (optionnelle) : Vérifier le code avant de réinitialiser
    */
+  @RateLimit(15, 15 * 60)
   @Post('password/verify-otp')
   @HttpCode(HttpStatus.OK)
   async verifyResetOtp(@Body() dto: VerifyResetOtpDto) {
@@ -74,6 +82,7 @@ export class AuthController {
   /**
    * Étape 3 : Réinitialiser le mot de passe
    */
+  @RateLimit(15, 15 * 60)
   @Post('password/reset')
   @HttpCode(HttpStatus.OK)
   async resetPassword(@Body() dto: ResetPasswordDto) {
@@ -83,6 +92,7 @@ export class AuthController {
   /**
    * Renvoyer le code de réinitialisation
    */
+  @RateLimit(6, 15 * 60)
   @Post('password/resend-otp')
   @HttpCode(HttpStatus.OK)
   async resendResetOtp(@Body('email') email: string) {

@@ -52,13 +52,7 @@ export class InvoiceQueriesService {
       where: {
         order: {
           items: {
-            some: {
-              variant: {
-                product: {
-                  vendorId: vendorId,
-                },
-              },
-            },
+            some: { vendorId },
           },
         },
       },
@@ -99,9 +93,7 @@ export class InvoiceQueriesService {
       ...invoice,
       order: {
         ...invoice.order,
-        items: invoice.order.items.filter(
-          (item) => item.variant.product.vendorId === vendorId
-        ),
+        items: invoice.order.items.filter((item) => item.vendorId === vendorId),
       },
     }));
   }

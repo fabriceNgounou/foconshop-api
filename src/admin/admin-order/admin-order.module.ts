@@ -1,10 +1,10 @@
-// src/media/media.module.ts
 import { Module } from '@nestjs/common';
+import { OrdersModule } from '../../orders/orders.module';
+import { PaymentsModule } from '../../payments/payments.module';
 import { AdminOrdersController } from './admin-order.controller';
-import { AdminOrdersService } from './admin-order.service';
 
 @Module({
+  imports: [OrdersModule, PaymentsModule],
   controllers: [AdminOrdersController],
-  providers: [AdminOrdersService,],
 })
 export class AdminOrderModule {}

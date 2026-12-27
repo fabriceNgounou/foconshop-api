@@ -17,7 +17,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 @UseGuards(JwtAuthGuard)
 export class CheckoutController {
   constructor(private readonly checkoutService: CheckoutService) {}
-@Get('quote')
+  @Get('quote')
   async quote(
     @Req() req: any,
     @Query('addressId', ParseIntPipe) addressId: number,
@@ -28,14 +28,11 @@ export class CheckoutController {
       throw new BadRequestException('addressId requis');
     }
 
-    return this.checkoutService.quote(userId, addressId );
+    return this.checkoutService.quote(userId, addressId);
   }
 
   @Post('confirm')
-  confirm(
-    @Req() req: any,
-    @Body('addressId') addressId: number,
-  ) {
+  confirm(@Req() req: any, @Body('addressId', ParseIntPipe) addressId: number) {
     const userId = req.user.sub;
     return this.checkoutService.confirmCheckout(userId, addressId);
   }

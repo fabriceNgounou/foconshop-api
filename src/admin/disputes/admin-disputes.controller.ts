@@ -5,6 +5,7 @@ import {
   Param,
   Body,
   UseGuards,
+  ParseEnumPipe,
   ParseIntPipe,
 } from '@nestjs/common';
 import { AdminDisputesService } from './admin-disputes.service';
@@ -27,7 +28,7 @@ export class AdminDisputesController {
   @Patch(':id/status')
   updateStatus(
     @Param('id', ParseIntPipe) id: number,
-    @Body('status') status: DisputeStatus,
+    @Body('status', new ParseEnumPipe(DisputeStatus)) status: DisputeStatus,
   ) {
     return this.adminDisputesService.updateDisputeStatus(id, status);
   }

@@ -1,8 +1,26 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PromotionService } from '../promotion/promotion.service';
 import { AddToCartDto } from './dto/add-to-cart.dto';
 import { Prisma } from '@prisma/client';
+
+const CART_INCLUDE = {
+  items: {
+    orderBy: { id: 'asc' },
+    include: {
+      productVariant: {
+        include: {
+          media: { orderBy: { id: 'asc' } },
+          product: { include: { media: { orderBy: { id: 'asc' } } } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.CartInclude;
 
 @Injectable()
 export class CartService {
@@ -11,81 +29,65 @@ export class CartService {
     private promotionService: PromotionService,
   ) {}
 
-  // Récupérer ou créer un panier pour un utilisateur
-  async getOrCreateCart(userId: number) {
-    let cart = await this.prisma.cart.findUnique({
+  private getOrCreateCart(userId: number) {
+    return this.prisma.cart.upsert({
       where: { userId },
-      include: {
-        items: {
-          include: {
-            productVariant: {
-              include: { product: true },
-            },
-          },
-        },
-      },
+      update: {},
+      create: { userId },
+      include: CART_INCLUDE,
     });
-
-    if (!cart) {
-      cart = await this.prisma.cart.create({
-        data: { userId },
-        include: {
-          items: {
-            include: {
-              productVariant: { include: { product: true } },
-            },
-          },
-        },
-      });
-    }
-
-    return cart;
   }
 
-  // Récupérer le panier
+  /** Le prix est recalculé à chaque lecture : promo finie ou prix changé. */
   async getCart(userId: number) {
-    return this.getOrCreateCart(userId);
+    const cart = await this.getOrCreateCart(userId);
+    const items = await Promise.all(
+      cart.items.map(async (item) => ({
+        ...item,
+        unitPrice: await this.currentPrice(item.productVariant),
+      })),
+    );
+    return { ...cart, items };
   }
 
-  // Ajouter un item dans le panier avec promo appliquée
+  private async currentPrice(variant: { productId: number; price: number }) {
+    const promo = await this.promotionService.getActivePromotion(
+      variant.productId,
+    );
+    return Math.round(
+      this.promotionService.applyPromotion(variant.price, promo),
+    );
+  }
+
   async addItem(userId: number, dto: AddToCartDto) {
     const cart = await this.getOrCreateCart(userId);
-
     const variant = await this.prisma.productVariant.findUnique({
       where: { id: dto.variantId },
       include: { product: true },
     });
-
-    if (!variant) throw new NotFoundException('Product variant not found');
-    if (variant.stock < dto.quantity) throw new BadRequestException('Insufficient stock');
-
-    // Vérifier la promo active
-    const promo = await this.promotionService.getActivePromotion(variant.productId);
-    const finalPrice = this.promotionService.applyPromotion(variant.price, promo);
-
-    // Vérifier si l'item existe déjà
-    const existingItem = await this.prisma.cartItem.findUnique({
-      where: { cartId_variantId: { cartId: cart.id, variantId: dto.variantId } },
-    });
-
-    if (existingItem) {
-      return this.prisma.cartItem.update({
-        where: { id: existingItem.id },
-        data: {
-          quantity: existingItem.quantity + dto.quantity,
-          unitPrice: finalPrice,
-        },
-      });
+    if (!variant?.product.isActive) {
+      throw new NotFoundException("Cet article n'est plus disponible");
     }
-
-    return this.prisma.cartItem.create({
-      data: {
-        cartId: cart.id,
-        variantId: dto.variantId,
-        quantity: dto.quantity,
-        unitPrice: finalPrice,
-      },
+    const key = { cartId: cart.id, variantId: dto.variantId };
+    const existing = cart.items.find((i) => i.variantId === dto.variantId);
+    const quantity = (existing?.quantity ?? 0) + dto.quantity;
+    this.checkStock(variant.stock, quantity);
+    const unitPrice = await this.currentPrice(variant);
+    return this.prisma.cartItem.upsert({
+      where: { cartId_variantId: key },
+      update: { quantity, unitPrice },
+      create: { ...key, quantity, unitPrice },
     });
+  }
+
+  private checkStock(stock: number, quantity: number) {
+    if (stock < quantity) {
+      throw new BadRequestException(
+        stock > 0
+          ? `Il ne reste que ${stock} exemplaire(s) de ce modèle`
+          : 'Ce modèle est en rupture de stock',
+      );
+    }
   }
 
   // Mettre à jour un item du panier
@@ -96,12 +98,11 @@ export class CartService {
     });
 
     if (!item || item.cart.userId !== userId) {
-      throw new NotFoundException('Cart item not found');
+      throw new NotFoundException('Article introuvable dans le panier');
     }
 
-    // Recalculer le prix promo si nécessaire
-    const promo = await this.promotionService.getActivePromotion(item.productVariant.productId);
-    const finalPrice = this.promotionService.applyPromotion(item.productVariant.price, promo);
+    this.checkStock(item.productVariant.stock, quantity);
+    const finalPrice = await this.currentPrice(item.productVariant);
 
     return this.prisma.cartItem.update({
       where: { id: itemId },
@@ -117,113 +118,87 @@ export class CartService {
     });
 
     if (!item || item.cart.userId !== userId) {
-      throw new NotFoundException('Cart item not found');
+      throw new NotFoundException('Article introuvable dans le panier');
     }
 
     return this.prisma.cartItem.delete({ where: { id: itemId } });
   }
 
-  // Calculer le total du panier avec promotions
-  async calculateCartTotal(userId: number) {
-    const cart = await this.getOrCreateCart(userId);
-    let subtotal = 0;
-
-    const items = await Promise.all(
-      cart.items.map(async (item) => {
-        if (item.productVariant.stock < item.quantity) {
-          throw new BadRequestException(`Insufficient stock for ${item.productVariant.name}`);
-        }
-
-        const promo = await this.promotionService.getActivePromotion(item.productVariant.productId);
-        const finalUnitPrice = this.promotionService.applyPromotion(item.unitPrice, promo);
-        const total = finalUnitPrice * item.quantity;
-        subtotal += total;
-
-        return {
-          variantId: item.variantId,
-          name: item.productVariant.name,
-          quantity: item.quantity,
-          unitPrice: finalUnitPrice,
-          total,
-          promotionApplied: promo ? true : false,
-        };
-      }),
-    );
-
-    return { items, subtotal, total: subtotal };
-  }
-
-
   /* ===========================
    GET CART RECOMMENDATIONS
    =========================== */
-async getCartRecommendations(userId: number) {
-  const cart = await this.prisma.cart.findUnique({
-    where: { userId },
-    include: {
-      items: {
-        include: {
-          productVariant: {
-            include: {
-              product: true,
+  async getCartRecommendations(userId: number) {
+    const cart = await this.prisma.cart.findUnique({
+      where: { userId },
+      include: {
+        items: {
+          include: {
+            productVariant: {
+              include: {
+                product: true,
+              },
             },
           },
         },
       },
-    },
-  });
+    });
 
-  if (!cart || cart.items.length === 0) return [];
+    if (!cart || cart.items.length === 0) return [];
 
-  /* -----------------------------
+    /* -----------------------------
      récupérer les produits du panier
   ----------------------------- */
-  const cartProducts = cart.items
-    .map((item) => item.productVariant.product)
-    .filter((p): p is NonNullable<typeof p> => p !== null); // filtrer les null
+    const cartProducts = cart.items
+      .map((item) => item.productVariant.product)
+      .filter((p): p is NonNullable<typeof p> => p !== null); // filtrer les null
 
-  const categoryIds: number[] = cartProducts
-    .map((p) => p.categoryId)
-    .filter((id): id is number => id !== null);
+    const categoryIds: number[] = cartProducts
+      .map((p) => p.categoryId)
+      .filter((id): id is number => id !== null);
 
-  const cartProductIds: number[] = cartProducts
-    .map((p) => p.id)
-    .filter((id): id is number => id !== null);
+    const cartProductIds: number[] = cartProducts
+      .map((p) => p.id)
+      .filter((id): id is number => id !== null);
 
-  /* -----------------------------
+    /* -----------------------------
      extraire tous les mots titres
   ----------------------------- */
-  const words = cartProducts.flatMap((p) =>
-    p.title
-      .toLowerCase()
-      .split(' ')
-      .filter((w) => w.length > 2),
-  );
+    const words = cartProducts.flatMap((p) =>
+      p.title
+        .toLowerCase()
+        .split(' ')
+        .filter((w) => w.length > 2),
+    );
 
-  const uniqueWords = [...new Set(words)];
+    const uniqueWords = [...new Set(words)];
 
-  const titleFilters: Prisma.ProductWhereInput[] = uniqueWords.map((word) => ({
-    title: { contains: word, mode: 'insensitive' },
-  }));
+    const titleFilters: Prisma.ProductWhereInput[] = uniqueWords.map(
+      (word) => ({
+        title: { contains: word, mode: 'insensitive' },
+      }),
+    );
 
-  /* -----------------------------
+    /* -----------------------------
      1 seule requête recommandations
   ----------------------------- */
-  const recommendations = await this.prisma.product.findMany({
-    where: {
-      isActive: true,
-      id: { notIn: cartProductIds },
-      categoryId: { in: categoryIds },
-      OR: titleFilters,
-    },
-    include: {
-      category: { select: { id: true, name: true, slug: true } },
-      vendor: { select: { id: true, businessName: true } },
-      variants: { select: { id: true, name: true, price: true } },
-    },
-    orderBy: { createdAt: 'desc' },
-  });
+    const recommendations = await this.prisma.product.findMany({
+      where: {
+        isActive: true,
+        vendor: { status: 'APPROVED' },
+        id: { notIn: cartProductIds },
+        categoryId: { in: categoryIds },
+        OR: titleFilters,
+      },
+      include: {
+        category: { select: { id: true, name: true, slug: true } },
+        vendor: { select: { id: true, businessName: true } },
+        variants: { orderBy: { id: 'asc' } },
+        media: { orderBy: { id: 'asc' } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 12,
+    });
 
-  return recommendations;
-}
+    return recommendations;
+  }
 }

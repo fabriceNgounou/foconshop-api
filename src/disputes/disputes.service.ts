@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateDisputeDto } from './dto/create-dispute.dto';
 import { OrderStatus, NotificationType } from '@prisma/client';
@@ -15,13 +19,16 @@ export class DisputesService {
     const order = await this.prisma.order.findFirst({
       where: { id: dto.orderId, userId, status: OrderStatus.PAID },
     });
-    if (!order) throw new NotFoundException('Commande introuvable ou non éligible');
+    if (!order)
+      throw new NotFoundException('Commande introuvable ou non éligible');
 
     const existingDispute = await this.prisma.dispute.findFirst({
       where: { orderId: order.id },
     });
     if (existingDispute)
-      throw new BadRequestException('Un litige existe déjà pour cette commande');
+      throw new BadRequestException(
+        'Un litige existe déjà pour cette commande',
+      );
 
     const dispute = await this.prisma.dispute.create({
       data: { orderId: order.id, userId, message: dto.message },

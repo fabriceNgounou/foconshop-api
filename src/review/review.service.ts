@@ -21,6 +21,8 @@ export class ReviewsService {
   /* ========================================================================== */
 
   async createRating(userId: number, productId: number, value: number) {
+    this.checkValue(value);
+
     // 1. Vérifier que le produit existe
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
@@ -35,7 +37,7 @@ export class ReviewsService {
     const hasPurchased = await this.hasUserPurchasedProduct(userId, productId);
     if (!hasPurchased) {
       throw new BadRequestException(
-        'Vous ne pouvez noter que les produits que vous avez achetés'
+        'Vous ne pouvez noter que les produits que vous avez achetés',
       );
     }
 
@@ -49,7 +51,7 @@ export class ReviewsService {
 
     if (existingRating) {
       throw new BadRequestException(
-        'Vous avez déjà noté ce produit. Utilisez la mise à jour.'
+        'Vous avez déjà noté ce produit. Utilisez la mise à jour.',
       );
     }
 
@@ -63,9 +65,9 @@ export class ReviewsService {
     });
 
     // 🔔 NOTIFICATION VENDEUR
-    if (product.vendor?.id) {
+    if (product.vendor) {
       await this.notificationService.createNotification({
-        userId: product.vendor.id,
+        userId: product.vendor.userId,
         title: 'Nouvelle note produit',
         message: `Votre produit "${product.title}" a reçu une note de ${value}/5`,
         type: NotificationType.NEW_RATING,
@@ -80,6 +82,8 @@ export class ReviewsService {
   /* ========================================================================== */
 
   async rateVendor(userId: number, vendorId: number, value: number) {
+    this.checkValue(value);
+
     // 1. Vérifier que le vendeur existe
     const vendor = await this.prisma.vendorProfile.findUnique({
       where: { id: vendorId },
@@ -90,10 +94,13 @@ export class ReviewsService {
     }
 
     // ✅ 2. VÉRIFIER QUE L'UTILISATEUR A ACHETÉ CHEZ CE VENDEUR
-    const hasPurchased = await this.hasUserPurchasedFromVendor(userId, vendorId);
+    const hasPurchased = await this.hasUserPurchasedFromVendor(
+      userId,
+      vendorId,
+    );
     if (!hasPurchased) {
       throw new BadRequestException(
-        'Vous ne pouvez noter que les vendeurs chez qui vous avez acheté'
+        'Vous ne pouvez noter que les vendeurs chez qui vous avez acheté',
       );
     }
 
@@ -134,6 +141,8 @@ export class ReviewsService {
   /* ========================================================================== */
 
   async rateOrder(userId: number, orderId: number, value: number) {
+    this.checkValue(value);
+
     // 1. Vérifier que la commande existe et appartient à l'utilisateur
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
@@ -150,7 +159,7 @@ export class ReviewsService {
     // 2. Vérifier que la commande est payée
     if (order.status !== OrderStatus.PAID) {
       throw new BadRequestException(
-        'Vous ne pouvez noter que les commandes livrées'
+        'Vous ne pouvez noter que les commandes livrées',
       );
     }
 
@@ -183,6 +192,8 @@ export class ReviewsService {
   /* ========================================================================== */
 
   async updateRating(userId: number, ratingId: number, value: number) {
+    this.checkValue(value);
+
     const rating = await this.prisma.rating.findUnique({
       where: { id: ratingId },
     });
@@ -193,7 +204,7 @@ export class ReviewsService {
 
     if (rating.userId !== userId) {
       throw new ForbiddenException(
-        'Vous ne pouvez modifier que vos propres notes'
+        'Vous ne pouvez modifier que vos propres notes',
       );
     }
 
@@ -208,6 +219,16 @@ export class ReviewsService {
   /* ========================================================================== */
 
   async createReview(userId: number, productId: number, content: string) {
+    if (
+      typeof content !== 'string' ||
+      !content.trim() ||
+      content.length > 2000
+    ) {
+      throw new BadRequestException(
+        'Écrivez un commentaire (2000 caractères maximum)',
+      );
+    }
+
     // 1. Vérifier que le produit existe
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
@@ -222,7 +243,7 @@ export class ReviewsService {
     const hasPurchased = await this.hasUserPurchasedProduct(userId, productId);
     if (!hasPurchased) {
       throw new BadRequestException(
-        'Vous ne pouvez commenter que les produits que vous avez achetés'
+        'Vous ne pouvez commenter que les produits que vous avez achetés',
       );
     }
 
@@ -236,9 +257,9 @@ export class ReviewsService {
     });
 
     // 🔔 NOTIFICATION VENDEUR
-    if (product.vendor?.id) {
+    if (product.vendor) {
       await this.notificationService.createNotification({
-        userId: product.vendor.id,
+        userId: product.vendor.userId,
         title: 'Nouveau commentaire',
         message: `Nouveau commentaire sur "${product.title}"`,
         type: NotificationType.NEW_REVIEW,
@@ -252,7 +273,8 @@ export class ReviewsService {
   /*                            DELETE REVIEW                                   */
   /* ========================================================================== */
 
-  async deleteReview(userId: number, reviewId: number) {
+  /** `userId` null : l'administrateur peut supprimer tout commentaire. */
+  async deleteReview(userId: number | null, reviewId: number) {
     const review = await this.prisma.review.findUnique({
       where: { id: reviewId },
     });
@@ -261,9 +283,9 @@ export class ReviewsService {
       throw new NotFoundException('Commentaire introuvable');
     }
 
-    if (review.userId !== userId) {
+    if (userId !== null && review.userId !== userId) {
       throw new ForbiddenException(
-        'Vous ne pouvez supprimer que vos propres commentaires'
+        'Vous ne pouvez supprimer que vos propres commentaires',
       );
     }
 
@@ -301,9 +323,8 @@ export class ReviewsService {
       distribution[r.value]++;
     });
 
-    const avg = total > 0 
-      ? ratings.reduce((sum, r) => sum + r.value, 0) / total 
-      : 0;
+    const avg =
+      total > 0 ? ratings.reduce((sum, r) => sum + r.value, 0) / total : 0;
 
     return {
       count: total,
@@ -334,9 +355,8 @@ export class ReviewsService {
     });
 
     const total = ratings.length;
-    const avg = total > 0 
-      ? ratings.reduce((sum, r) => sum + r.value, 0) / total 
-      : 0;
+    const avg =
+      total > 0 ? ratings.reduce((sum, r) => sum + r.value, 0) / total : 0;
 
     return {
       count: total,
@@ -378,7 +398,6 @@ export class ReviewsService {
           select: {
             id: true,
             username: true,
-            email: true,
           },
         },
       },
@@ -389,6 +408,22 @@ export class ReviewsService {
   /* ========================================================================== */
   /*                    MÉTHODES PRIVÉES - VÉRIFICATIONS                        */
   /* ========================================================================== */
+
+  private checkValue(value: number) {
+    if (!Number.isInteger(value) || value < 1 || value > 5) {
+      throw new BadRequestException('La note va de 1 à 5');
+    }
+  }
+
+  findAll() {
+    return this.prisma.review.findMany({
+      include: {
+        user: { select: { id: true, username: true } },
+        product: { select: { id: true, title: true, slug: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
 
   /**
    * Vérifier si l'utilisateur a acheté un produit
@@ -403,7 +438,7 @@ export class ReviewsService {
         status: OrderStatus.PAID,
         items: {
           some: {
-            variant: { productId },
+            productId,
           },
         },
       },
@@ -424,9 +459,7 @@ export class ReviewsService {
         status: OrderStatus.PAID,
         items: {
           some: {
-            variant: {
-              product: { vendorId },
-            },
+            vendorId,
           },
         },
       },

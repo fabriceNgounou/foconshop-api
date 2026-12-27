@@ -15,6 +15,9 @@ export class VendorApprovedGuard implements CanActivate {
     const request = context.switchToHttp().getRequest();
     const user = request.user;
 
+    // L'administrateur gère toutes les boutiques.
+    if (user?.role === 'ADMIN') return true;
+
     if (!user || !user.vendorId) {
       throw new ForbiddenException('Vendor profile required');
     }

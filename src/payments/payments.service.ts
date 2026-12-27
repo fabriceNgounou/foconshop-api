@@ -6,6 +6,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { InitPaymentDto } from './dto/init-payment.dto';
 import {
+  PaymentMethod,
   PaymentStatus,
   OrderStatus,
   PaymentType,
@@ -27,54 +28,37 @@ export class PaymentsService {
   /*                             INIT PAYMENT                                   */
   /* -------------------------------------------------------------------------- */
 
-  async initPayment(userId: number | null, dto: InitPaymentDto) {
-    const order = await this.prisma.order.findFirst({
-      where: {
-        id: dto.orderId,
-        userId: userId ?? undefined,
-        status: OrderStatus.PENDING,
-      },
+  findByOrder(orderId: number) {
+    return this.prisma.payment.findMany({
+      where: { orderId },
+      include: { attempts: true },
     });
+  }
 
-    if (!order)
-      throw new NotFoundException('Commande introuvable ou déjà payée');
-
-    const existingPayment = await this.prisma.payment.findUnique({
-      where: { orderId: order.id },
+  async findByReference(reference: string) {
+    const id = Number(/^PAY-(\d{1,9})$/.exec(reference)?.[1]);
+    if (!id) throw new BadRequestException('Référence invalide');
+    const payment = await this.prisma.payment.findUnique({
+      where: { id },
+      include: { order: true, attempts: true },
     });
+    if (!payment) throw new NotFoundException('Paiement introuvable');
+    return payment;
+  }
 
-    if (existingPayment)
-      throw new BadRequestException('Paiement déjà initié');
+  async initPayment(userId: number, dto: InitPaymentDto) {
+    // Le paiement à la livraison est créé avec la commande. Les autres moyens
+    // attendent l'agrégateur de paiement.
+    if (dto.method !== PaymentMethod.COD) {
+      throw new BadRequestException(
+        'Le paiement en ligne arrive bientôt. Choisissez le paiement à la livraison.',
+      );
+    }
 
-    const amount =
-      dto.type === PaymentType.DEPOSIT
-        ? order.totalAmount * 0.2
-        : order.totalAmount;
-
-    const payment = await this.prisma.payment.create({
-      data: {
-        orderId: order.id,
-        method: dto.method,
-        type: dto.type,
-        amount,
-        status: PaymentStatus.PENDING,
-        attempts: { create: { status: PaymentStatus.PENDING } },
-      },
+    const payment = await this.prisma.payment.findFirst({
+      where: { orderId: dto.orderId, order: { userId } },
     });
-
-    await this.prisma.transactionLog.create({
-      data: {
-        type: 'INIT_PAYMENT',
-        payload: {
-          paymentId: payment.id,
-          orderId: order.id,
-          userId,
-          method: payment.method,
-          type: payment.type,
-          amount: payment.amount,
-        },
-      },
-    });
+    if (!payment) throw new NotFoundException('Commande introuvable');
 
     return {
       message: 'Paiement initialisé',
@@ -101,22 +85,18 @@ export class PaymentsService {
       include: {
         order: {
           include: {
-            items: {
-              include: {
-                variant: {
-                  include: {
-                    product: true, // ✅ pour notifier vendor plus tard
-                  },
-                },
-              },
-            },
+            items: true,
           },
         },
       },
     });
 
-    if (!payment)
-      throw new NotFoundException('Paiement introuvable');
+    if (!payment) throw new NotFoundException('Paiement introuvable');
+
+    // Encaissé par le livreur : rien à confirmer de l'extérieur.
+    if (payment.method === PaymentMethod.COD) {
+      throw new BadRequestException('Commande payée à la livraison');
+    }
 
     if (payment.status === PaymentStatus.SUCCESS) {
       return {
@@ -228,13 +208,11 @@ export class PaymentsService {
           const vendorIds = new Set<number>();
 
           payment.order.items.forEach((item) => {
-            const vendorId = item.variant.product.vendorId;
-            if (vendorId) vendorIds.add(vendorId);
+            if (item.vendorId) vendorIds.add(item.vendorId);
           });
 
           for (const vendorId of vendorIds) {
-            await this.notificationService.createNotification({
-              userId: vendorId,
+            await this.notificationService.notifyVendor(vendorId, {
               title: 'Commande payée',
               message: `Une commande contenant vos produits (#${payment.orderId}) a été payée`,
               type: NotificationType.ORDER_PAID,
@@ -243,7 +221,6 @@ export class PaymentsService {
 
           // 👉 ADMIN (facultatif si tu as un rôle ADMIN)
           // tu peux ici notifier tous les admins
-
         } catch (error) {
           console.error('Erreur notification paiement:', error);
         }

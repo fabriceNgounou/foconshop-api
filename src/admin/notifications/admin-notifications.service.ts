@@ -7,7 +7,10 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationType, Role } from '@prisma/client';
 import { SendNotificationDto } from './dto/send-notification.dto';
-import { SendGroupNotificationDto, TargetGroup } from './dto/send-group-notification.dto';
+import {
+  SendGroupNotificationDto,
+  TargetGroup,
+} from './dto/send-group-notification.dto';
 
 @Injectable()
 export class AdminNotificationsService {
@@ -36,7 +39,7 @@ export class AdminNotificationsService {
         userId,
         title: dto.title,
         message: dto.message,
-        type: dto.type || NotificationType.NEW_ORDER_ADMIN, // Type par défaut
+        type: dto.type || NotificationType.ANNOUNCEMENT, // Type par défaut
       },
     });
 
@@ -86,7 +89,7 @@ export class AdminNotificationsService {
       case TargetGroup.BY_CITY:
         if (!dto.city) {
           throw new BadRequestException(
-            'Le paramètre "city" est requis pour le groupe BY_CITY'
+            'Le paramètre "city" est requis pour le groupe BY_CITY',
           );
         }
         targetUsers = await this.getUsersByCity(dto.city);
@@ -109,7 +112,7 @@ export class AdminNotificationsService {
         userId,
         title: dto.title,
         message: dto.message,
-        type: dto.type || NotificationType.NEW_ORDER_ADMIN,
+        type: dto.type || NotificationType.ANNOUNCEMENT,
       })),
     });
 
@@ -143,7 +146,7 @@ export class AdminNotificationsService {
         userId,
         title: dto.title,
         message: dto.message,
-        type: dto.type || NotificationType.NEW_ORDER_ADMIN,
+        type: dto.type || NotificationType.ANNOUNCEMENT,
       })),
     });
 
@@ -190,9 +193,10 @@ export class AdminNotificationsService {
       where: { isRead: false },
     });
 
-    const readRate = totalNotifications > 0
-      ? ((totalRead / totalNotifications) * 100).toFixed(2)
-      : '0.00';
+    const readRate =
+      totalNotifications > 0
+        ? ((totalRead / totalNotifications) * 100).toFixed(2)
+        : '0.00';
 
     // Notifications par type
     const notificationsByType = await this.prisma.notification.groupBy({

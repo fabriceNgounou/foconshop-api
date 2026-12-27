@@ -1,4 +1,12 @@
-import { Controller, Get, Req, UseGuards, Param, ParseIntPipe } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Controller,
+  Get,
+  Req,
+  UseGuards,
+  Param,
+  ParseIntPipe,
+} from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -17,12 +25,9 @@ export class VendorInvoicesController {
   @Get()
   async getVendorInvoices(@Req() req: any) {
     const vendorId = req.user.vendorId;
-    
+
     if (!vendorId) {
-      return {
-        message: 'Vendeur non trouvé ou non approuvé',
-        invoices: [],
-      };
+      return [];
     }
 
     return this.invoiceQueriesService.findInvoicesForVendor(vendorId);
@@ -35,20 +40,26 @@ export class VendorInvoicesController {
   @Get(':id')
   async getInvoiceById(
     @Req() req: any,
-    @Param('id', ParseIntPipe) invoiceId: number
+    @Param('id', ParseIntPipe) invoiceId: number,
   ) {
     const vendorId = req.user.vendorId;
     const invoice = await this.invoiceQueriesService.findInvoiceById(invoiceId);
 
     // Vérifier que la facture contient au moins un produit du vendeur
     const hasVendorProduct = invoice.order.items.some(
-      (item) => item.variant.product.vendorId === vendorId
+      (item) => item.vendorId === vendorId,
     );
 
     if (!hasVendorProduct) {
-      throw new Error('Vous n\'avez pas accès à cette facture');
+      throw new ForbiddenException("Vous n'avez pas accès à cette facture");
     }
 
-    return invoice;
+    return {
+      ...invoice,
+      order: {
+        ...invoice.order,
+        items: invoice.order.items.filter((i) => i.vendorId === vendorId),
+      },
+    };
   }
 }

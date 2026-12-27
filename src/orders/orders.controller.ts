@@ -2,28 +2,60 @@ import {
   Body,
   Controller,
   Get,
-  Patch,
+  HttpCode,
   Param,
   ParseIntPipe,
-  Req,
+  Patch,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
-import { CreateOrderDto } from './dto/create-order-item-dto';
-import { OrderStatus } from '@prisma/client';
-
-class UpdateOrderStatusDto {
-  status!: OrderStatus;
-}
+import { RateLimit, RateLimitGuard } from '../common/rate-limit.guard';
+import { CreateOrderDto, QuoteOrderDto } from './dto/create-order-item-dto';
+import {
+  toOrderStep,
+  TrackOrderDto,
+  UpdateOrderStatusDto,
+} from './dto/update-order-status.dto';
 
 @Controller('orders')
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
+  /* ========================= PUBLIC ========================= */
+
+  /** Prix réels et frais de livraison, sans créer de commande. */
+  @Post('quote')
+  @HttpCode(200)
+  quote(@Body() dto: QuoteOrderDto) {
+    return this.ordersService.quote(dto.items, dto.city);
+  }
+
+  @UseGuards(RateLimitGuard)
+  @RateLimit(60, 60 * 60)
+  @Post('guest')
+  createGuestOrder(@Body() dto: CreateOrderDto) {
+    return this.ordersService.createGuestOrder(dto);
+  }
+
+  @UseGuards(RateLimitGuard)
+  @RateLimit(30, 15 * 60)
+  @Post('track')
+  @HttpCode(200)
+  track(@Body() dto: TrackOrderDto) {
+    return this.ordersService.track(dto.orderId, dto.phone);
+  }
+
   /* ========================= CLIENT ========================= */
+
+  @UseGuards(JwtAuthGuard)
+  @Post('authenticated')
+  createAuthenticatedOrder(@Req() req: any, @Body() dto: CreateOrderDto) {
+    return this.ordersService.createAuthenticatedUserOrder(req.user.sub, dto);
+  }
 
   @UseGuards(JwtAuthGuard)
   @Get('me')
@@ -33,68 +65,33 @@ export class OrdersController {
 
   @UseGuards(JwtAuthGuard)
   @Get(':id')
-  getMyOrder(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: any,
-  ) {
+  getMyOrder(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
     return this.ordersService.findOneMyOrder(id, req.user.sub);
   }
 
-  // ✅ ANNULATION CLIENT (propre)
   @UseGuards(JwtAuthGuard)
   @Patch(':id/cancel')
-  cancelOrder(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: any,
-  ) {
-    return this.ordersService.cancelOrderByClient(
-      id,
-      req.user.sub,
-    );
+  cancelOrder(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    return this.ordersService.setStep(id, 'CANCELLED', {
+      role: 'client',
+      userId: req.user.sub,
+    });
   }
 
   @UseGuards(JwtAuthGuard)
   @Get(':id/status')
-  getStatus(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: any,
-  ) {
+  getStatus(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
     return this.ordersService.getOrderStatus(id, req.user.sub);
   }
 
-  /* ========================= GUEST ========================= */
+  /* ========================= VENDEUR ========================= */
 
-  @Post('guest')
-  createGuestOrder(@Body() dto: CreateOrderDto) {
-    return this.ordersService.createGuestOrder(dto);
-  }
-
-  /* ========================= AUTH USER ========================= */
-
-  @UseGuards(JwtAuthGuard)
-  @Post('authenticated')
-  createAuthenticatedOrder(
-    @Req() req: any,
-    @Body() dto: CreateOrderDto,
-  ) {
-    return this.ordersService.createAuthenticatedUserOrder(
-      req.user.sub,
-      dto,
-    );
-  }
-
-  /* ========================= VENDOR ========================= */
-
-  // ✅ Voir ses commandes
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Get('vendor/my-orders')
   getVendorOrders(@Req() req: any) {
-    return this.ordersService.findOrdersForVendor(
-      req.user.vendorId,
-    );
+    return this.ordersService.findOrdersForVendor(req.user.vendorId);
   }
 
-  // ✅ Modifier statut (PENDING → PAID / CANCELLED)
   @UseGuards(JwtAuthGuard, VendorApprovedGuard)
   @Patch('vendor/:id/status')
   updateOrderStatusByVendor(
@@ -102,10 +99,9 @@ export class OrdersController {
     @Body() dto: UpdateOrderStatusDto,
     @Req() req: any,
   ) {
-    return this.ordersService.updateOrderStatusByVendor(
-      orderId,
-      req.user.vendorId,
-      dto.status,
-    );
+    return this.ordersService.setStep(orderId, toOrderStep(dto.status), {
+      role: 'vendor',
+      vendorId: req.user.vendorId,
+    });
   }
 }
