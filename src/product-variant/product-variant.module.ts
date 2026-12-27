@@ -4,6 +4,6 @@ import { ProductVariantController } from './product-variant.controller';
 
 @Module({
   controllers: [ProductVariantController],
-  providers: [ProductVariantService,],
+  providers: [ProductVariantService],
 })
 export class ProductVariantModule {}

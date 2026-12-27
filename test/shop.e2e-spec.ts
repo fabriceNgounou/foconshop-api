@@ -810,6 +810,61 @@ describe('Suivi de la commande', () => {
   });
 });
 
+describe('Vêtements', () => {
+  it('vend une couleur dans une taille, et garde la photo de la couleur', async () => {
+    const seller = as('vendeur');
+    const { body: product } = await seller
+      .post('/products', { title: 'Robe', categoryId: ids.category })
+      .expect(201);
+    const add = async (color: string, size: string, stock: number) =>
+      (
+        await seller
+          .post(`/products/${product.id}/variants`, {
+            name: `${color}, ${size}`,
+            color,
+            size,
+            price: 9000,
+            stock,
+          })
+          .expect(201)
+      ).body as { id: number };
+    const redM = await add('Rouge', 'M', 1);
+    const redL = await add('Rouge', 'L', 0);
+    await add('Bleu', 'M', 3);
+    await request(app.getHttpServer())
+      .post(`/media/variants/${redM.id}`)
+      .set('Authorization', `Bearer ${jwt.sign({ sub: ids.vendeur })}`)
+      .attach('file', PNG, { filename: 'a.png', contentType: 'image/png' })
+      .expect(201);
+
+    const read = async () =>
+      (await as().get(`/products/${product.id}`).expect(200)).body.variants;
+    expect((await read())[0]).toMatchObject({ color: 'Rouge', size: 'M' });
+
+    // Chaque taille a son propre stock.
+    const { body: order } = await guestOrder({
+      items: [{ variantId: redM.id, quantity: 1 }],
+    }).expect(201);
+    expect(order.items[0].variantName).toBe('Rouge, M');
+    await guestOrder({ items: [{ variantId: redM.id, quantity: 1 }] }).expect(
+      400,
+    );
+    await guestOrder({ items: [{ variantId: redL.id, quantity: 1 }] }).expect(
+      400,
+    );
+
+    await seller
+      .delete(`/products/${product.id}/variants/${redM.id}`)
+      .expect(200);
+    const left = (await read()).find((v: { id: number }) => v.id === redL.id);
+    expect(left.media).toHaveLength(1);
+    await as().get(left.media[0].url).expect(200);
+    await seller
+      .patch(`/products/${product.id}/variants/${redL.id}`, { size: null })
+      .expect(200);
+  });
+});
+
 describe("Pouvoirs de l'administrateur", () => {
   it('publie un produit avec modèles et photo, puis le supprime', async () => {
     const admin = as('admin');

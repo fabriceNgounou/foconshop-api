@@ -282,6 +282,9 @@ model ProductVariant {
   productId Int
 
   name                 String
+  /// Vêtements : « Rouge » et « M ». Vides pour un modèle ordinaire.
+  color                String?
+  size                 String?
   price                Float
   stock                Int
   media                Media[]

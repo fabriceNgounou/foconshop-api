@@ -1,10 +1,27 @@
 // src/product-variant/dto/update-product-variant.dto.ts
-import { IsInt, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import {
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class UpdateProductVariantDto {
   @IsOptional()
   @IsString()
   name?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  color?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  size?: string | null;
 
   @IsOptional()
   @IsNumber()
