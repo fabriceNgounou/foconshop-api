@@ -6,6 +6,8 @@ import {
   IsBoolean,
   IsEmail,
   IsInt,
+  IsISO8601,
+  IsNumber,
   IsOptional,
   IsString,
   Max,
@@ -38,6 +40,20 @@ export class QuoteOrderDto {
   @IsString()
   @MaxLength(100)
   city?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  place?: string;
+}
+
+/** Ce que le client a vu et accepté avant de commander. */
+export class AgreedDeliveryDto {
+  @IsNumber()
+  fee: number;
+
+  @IsISO8601()
+  start: string;
 }
 
 export class CreateOrderDto {
@@ -74,4 +90,19 @@ export class CreateOrderDto {
   @IsOptional()
   @IsBoolean()
   useLoyaltyPoints?: boolean;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AgreedDeliveryDto)
+  agreedDelivery?: AgreedDeliveryDto;
+
+  /** Prix des articles affiché au client, avant code promo et points. */
+  @IsOptional()
+  @IsNumber()
+  agreedSubtotal?: number;
+
+  /** Le client règle les frais de livraison avant l'envoi du colis. */
+  @IsOptional()
+  @IsBoolean()
+  prepayDelivery?: boolean;
 }

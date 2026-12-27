@@ -7,7 +7,13 @@ export interface InvoicePdfData {
   orderId: number;
   orderDate: Date;
   paid: boolean;
-  customer: { name: string; email?: string | null; phone: string };
+  customer: {
+    name: string;
+    email?: string | null;
+    phone: string;
+    /** Lieu de livraison, vide s'il se décide au téléphone */
+    place?: string;
+  };
   items: {
     name: string;
     quantity: number;
@@ -19,6 +25,10 @@ export interface InvoicePdfData {
   discount: number;
   /** null : frais fixés au téléphone avec le client */
   deliveryFee: number | null;
+  /** Jour et heures annoncés au client */
+  deliveryDay: string | null;
+  /** Frais réglés avant l'envoi */
+  deliveryPaid: boolean;
   totalAmount: number;
 }
 
@@ -88,17 +98,26 @@ export class InvoiceService {
       );
       text(data.customer.name, 340, 150, { size: 11, bold: true, width: 215 });
       text(data.customer.phone, 340, 168, { color: '#666', width: 215 });
-      if (data.customer.email) {
-        text(data.customer.email, 340, 182, { color: '#666', width: 215 });
+      const contact = [data.customer.email, data.customer.place]
+        .filter(Boolean)
+        .join('\n');
+      if (contact) {
+        doc.font('Helvetica').fontSize(9);
+        text(contact, 340, 182, { color: '#666', width: 215 });
       }
+      // Une longue adresse repousse la suite au lieu de la recouvrir.
+      const extra = Math.max(
+        0,
+        doc.heightOfString(contact, { width: 215 }) - 14,
+      );
       text(
         `Paiement à la livraison : ${data.paid ? 'payé' : 'à régler à la réception'}`,
         LEFT,
-        205,
+        205 + extra,
         { bold: true, width: 400 },
       );
 
-      let y = 240;
+      let y = 240 + extra;
       const header = () => {
         text('Article', LEFT, y, { bold: true });
         text('Qté', 330, y, { bold: true, width: 40, align: 'right' });
@@ -163,14 +182,26 @@ export class InvoiceService {
         'Livraison',
         data.deliveryFee === null
           ? 'à confirmer'
-          : this.money(data.deliveryFee),
+          : data.deliveryFee === 0
+            ? 'Gratuite'
+            : this.money(data.deliveryFee),
       );
+      const paidBefore =
+        data.deliveryPaid && !data.paid ? (data.deliveryFee ?? 0) : 0;
+      if (paidBefore) {
+        total('Livraison déjà payée', `- ${this.money(paidBefore)}`);
+      }
       total(
         data.paid ? 'Total payé' : 'Total à payer',
-        this.money(data.totalAmount),
+        this.money(data.totalAmount - paidBefore),
         true,
       );
 
+      if (data.deliveryDay && !data.paid) {
+        text(`Livraison prévue ${data.deliveryDay}`, LEFT, y + 10, {
+          width: 515,
+        });
+      }
       text('Merci pour votre commande ! www.foconshop.com', LEFT, y + 30, {
         color: '#666',
         width: 515,

@@ -2,10 +2,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
 
+import { deliveryLabel } from '../common/delivery';
+
 interface OrderEmail {
   id: number;
   subtotal: number | null;
   deliveryFee: number | null;
+  deliveryStart: Date | null;
+  deliveryEnd: Date | null;
+  prepayDelivery: boolean;
+  deliveryPaidAt: Date | null;
   discountAmount: number;
   loyaltyPointsUsed: number;
   totalAmount: number;
@@ -121,6 +127,11 @@ export class EmailService {
     }
   }
 
+  /** Frais de livraison réglés avant l'envoi du colis. */
+  private paidBefore(order: OrderEmail) {
+    return order.deliveryPaidAt ? (order.deliveryFee ?? 0) : 0;
+  }
+
   private itemsTable(order: OrderEmail, withTotals: boolean) {
     const row = (label: string, value: string, bold = false) =>
       `<tr><td style="padding:6px 0;${bold ? 'font-weight:bold' : ''}">${label}</td><td style="padding:6px 0;text-align:right;${bold ? 'font-weight:bold' : ''}">${value}</td></tr>`;
@@ -133,15 +144,33 @@ export class EmailService {
       )
       .join('');
     const discount = order.discountAmount + order.loyaltyPointsUsed;
+    const paid = this.paidBefore(order);
     const totals = withTotals
       ? (discount ? row('Réduction', `- ${money(discount)}`) : '') +
         row(
           'Livraison',
           order.deliveryFee === null
             ? 'à confirmer par téléphone'
-            : money(order.deliveryFee),
+            : order.deliveryFee === 0
+              ? 'Gratuite'
+              : money(order.deliveryFee),
         ) +
-        row('Total à payer à la livraison', money(order.totalAmount), true)
+        (order.deliveryStart
+          ? row(
+              'Livraison prévue',
+              deliveryLabel(order.deliveryStart, order.deliveryEnd),
+            )
+          : '') +
+        (order.deliveryPaidAt
+          ? row('Frais de livraison déjà payés', `- ${money(paid)}`)
+          : order.prepayDelivery
+            ? row('Frais de livraison', "à payer avant l'envoi")
+            : '') +
+        row(
+          'Total à payer à la livraison',
+          money(order.totalAmount - paid),
+          true,
+        )
       : '';
     return `<table style="width:100%;border-collapse:collapse;border-top:1px solid #eee;margin-top:16px">${items}${totals}</table>`;
   }
@@ -183,12 +212,14 @@ export class EmailService {
       IN_TRANSIT: ['expédiée', 'Votre commande est en route.'],
       OUT_FOR_DELIVERY: [
         'en cours de livraison',
-        `Le livreur arrive. Préparez ${money(order.totalAmount)} et gardez votre téléphone près de vous.`,
+        `Le livreur arrive. Préparez ${money(order.totalAmount - this.paidBefore(order))} et gardez votre téléphone près de vous.`,
       ],
       DELIVERED: ['livrée', 'Merci pour votre confiance !'],
       CANCELLED: [
         'annulée',
-        'Votre commande est annulée. Vous n’avez rien à payer.',
+        order.deliveryPaidAt
+          ? 'Votre commande est annulée. Nous vous appelons au sujet des frais de livraison déjà payés.'
+          : 'Votre commande est annulée. Vous n’avez rien à payer.',
       ],
     };
     const [label, text] = texts[step];

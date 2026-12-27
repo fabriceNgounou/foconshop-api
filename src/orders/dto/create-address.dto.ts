@@ -37,4 +37,11 @@ export class CreateGuestAddressDto {
   @IsString()
   @MaxLength(100)
   country?: string;
+
+  /** Quartier de Libreville ou ville de la liste : fixe les frais et le jour. */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  place?: string;
 }

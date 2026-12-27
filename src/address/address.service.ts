@@ -15,7 +15,7 @@ export class AddressService {
         phone: dto.phone,
         addressLine: dto.addressLine ?? '',
         city: dto.city ?? '',
-        country: dto.country || 'Cameroun',
+        country: dto.country || 'Gabon',
       },
     });
   }

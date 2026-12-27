@@ -1,9 +1,10 @@
 import {
+  BadRequestException,
   Injectable,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, VendorStatus } from '@prisma/client';
+import { OrderStatus, Prisma, VendorStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
@@ -12,7 +13,9 @@ import {
   OFFICIAL_SHOP_SLUG,
   ShopAccess,
 } from '../common/shop-access';
+import { isDistrict } from '../common/gabon';
 import { deleteUpload } from '../common/uploads';
+import { DeliveryDto } from './dto/delivery.dto';
 
 /** Produits que les clients peuvent voir et commander. */
 const VISIBLE = {
@@ -46,6 +49,24 @@ const DETAIL_INCLUDE = {
   },
 } satisfies Prisma.ProductInclude;
 
+/** Un créneau à l'envers donnerait une promesse impossible au client. */
+const deliveryJson = (delivery?: DeliveryDto) => {
+  if (!delivery) return undefined;
+  if (delivery.end <= delivery.start) {
+    throw new BadRequestException(
+      "L'heure de fin de livraison doit venir après l'heure de début",
+    );
+  }
+  const { near, mid, far, places } = delivery;
+  const paid = places.find((p) => p.fee > 0 && isDistrict(p.place));
+  if (near === 0 && mid === 0 && far === 0 && paid) {
+    throw new BadRequestException(
+      `Livraison gratuite dans Libreville : retirez le prix de ${paid.place}`,
+    );
+  }
+  return { ...delivery, places: delivery.places.map((p) => ({ ...p })) };
+};
+
 @Injectable()
 export class ProductService {
   constructor(private prisma: PrismaService) {}
@@ -64,6 +85,7 @@ export class ProductService {
   }
 
   async create(vendorId: number, dto: CreateProductDto) {
+    const delivery = deliveryJson(dto.delivery);
     const category = await this.prisma.category.findUnique({
       where: { id: dto.categoryId },
     });
@@ -78,6 +100,7 @@ export class ProductService {
         description: dto.description,
         vendorId,
         categoryId: dto.categoryId,
+        delivery,
       },
     });
 
@@ -116,8 +139,8 @@ export class ProductService {
         businessName: 'FoconShop',
         phone: '',
         address: '',
-        city: 'Douala',
-        region: 'Littoral',
+        city: 'Libreville',
+        region: 'Estuaire',
         codeUnique: 'FOCONSHOP',
         status: VendorStatus.APPROVED,
       },
@@ -135,20 +158,30 @@ export class ProductService {
     );
   }
 
-  /** Ajoute la vraie note moyenne ; aucune note = null, jamais inventée. */
+  /** Ajoute les vraies notes et ventes livrées, jamais inventées. */
   private async withRatings<T extends { id: number }>(query: Promise<T[]>) {
     const products = await query;
-    const ratings = await this.prisma.rating.groupBy({
-      by: ['productId'],
-      where: { productId: { in: products.map((p) => p.id) } },
-      _avg: { value: true },
-      _count: true,
-    });
+    const productId = { in: products.map((p) => p.id) };
+    const [ratings, sales] = await Promise.all([
+      this.prisma.rating.groupBy({
+        by: ['productId'],
+        where: { productId },
+        _avg: { value: true },
+        _count: true,
+      }),
+      this.prisma.orderItem.groupBy({
+        by: ['productId'],
+        where: { productId, order: { status: OrderStatus.PAID } },
+        _sum: { quantity: true },
+      }),
+    ]);
+    const sold = new Map(sales.map((s) => [s.productId, s._sum.quantity]));
     const byId = new Map(ratings.map((r) => [r.productId, r]));
     return products.map((product) => ({
       ...product,
       rating: byId.get(product.id)?._avg.value ?? null,
       reviewCount: byId.get(product.id)?._count ?? 0,
+      sold: sold.get(product.id) ?? 0,
     }));
   }
 
@@ -196,6 +229,7 @@ export class ProductService {
       where: { id: productId },
       data: {
         ...dto,
+        delivery: deliveryJson(dto.delivery),
         ...(newSlug ? { slug: newSlug } : {}),
       },
     });

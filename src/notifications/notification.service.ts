@@ -7,6 +7,7 @@ interface OrderSummary {
   userId: number | null;
   totalAmount: number;
   deliveryFee: number | null;
+  prepayDelivery: boolean;
   address: { fullName: string; phone: string };
   items: {
     name: string;
@@ -16,6 +17,8 @@ interface OrderSummary {
     variantId: number | null;
   }[];
 }
+
+const PREPAY = ' Le client veut payer la livraison avant l’envoi : appelez-le.';
 
 const lines = (items: OrderSummary['items']) =>
   items
@@ -109,7 +112,7 @@ export class NotificationService {
 
     await this.notifyAdmins({
       title: `Nouvelle commande #${order.id}`,
-      message: `${order.address.fullName} (${order.address.phone}) : ${lines(order.items)}. Total ${Math.round(order.totalAmount)} FCFA${order.deliveryFee === null ? ', livraison à fixer' : ''}.`,
+      message: `${order.address.fullName} (${order.address.phone}) : ${lines(order.items)}. Total ${Math.round(order.totalAmount)} FCFA${order.deliveryFee === null ? ', livraison à fixer' : ''}.${order.prepayDelivery ? PREPAY : ''}`,
       type: NotificationType.NEW_ORDER_ADMIN,
     });
 
@@ -117,7 +120,7 @@ export class NotificationService {
     for (const vendorId of vendorIds) {
       await this.notifyVendor(vendorId, {
         title: `Nouvelle commande #${order.id}`,
-        message: lines(order.items.filter((i) => i.vendorId === vendorId)),
+        message: `${lines(order.items.filter((i) => i.vendorId === vendorId))}.${order.prepayDelivery ? PREPAY : ''}`,
         type: NotificationType.NEW_ORDER_VENDOR,
       });
     }

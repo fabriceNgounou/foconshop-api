@@ -206,20 +206,11 @@ describe('Commande à la livraison', () => {
     expect(await prisma.order.count()).toBe(0);
   });
 
-  it('compte la livraison selon la ville et envoie le bon de commande', async () => {
-    const near = await guestOrder({
-      address: { ...address, city: ' douala ' },
-      guestEmail: 'awa@test.local',
-    }).expect(201);
-    expect(near.body.deliveryFee).toBe(500);
+  it('envoie le bon de commande par e-mail', async () => {
+    await guestOrder({ guestEmail: 'awa@test.local' }).expect(201);
     await settle();
     const mail = mails.find((m) => m.to === 'awa@test.local');
     expect(mail?.attachments).toHaveLength(1);
-    const far = await guestOrder({
-      address: { ...address, city: 'Yaoundé' },
-      items: [{ variantId: ids.vendeurNoir, quantity: 1 }],
-    }).expect(201);
-    expect(far.body.totalAmount).toBe(11500);
   });
 
   it('aboutit même si les e-mails sont en panne', async () => {
@@ -286,6 +277,303 @@ describe('Commande à la livraison', () => {
       const pdf = await as(who).get(`/orders/${body.id}/pdf`).expect(200);
       expect(pdf.headers['content-type']).toBe('application/pdf');
     }
+  });
+});
+
+describe('Livraison décidée par le vendeur', () => {
+  const plan = {
+    from: 'Glass',
+    near: 1000,
+    mid: 2000,
+    far: null,
+    days: 1,
+    start: '14:00',
+    end: '18:00',
+    sunday: true,
+    places: [{ place: 'Port-Gentil', fee: 6000, days: 3 }],
+  };
+  const setPlan = (delivery: object = plan, who = 'vendeur') =>
+    as(who).patch(`/products/${ids[`${who}Product`]}`, { delivery });
+  const quote = async (place?: string, variants = [ids.vendeurRouge]) =>
+    (
+      await as()
+        .post('/orders/quote', {
+          items: variants.map((variantId) => ({ variantId, quantity: 1 })),
+          place,
+        })
+        .expect(200)
+    ).body;
+  const at = (place: string, extra: object = {}) =>
+    guestOrder({ address: { ...address, place }, ...extra });
+  const inDays = (days: number) =>
+    new Date(Date.now() + 3600e3 + days * 864e5).toISOString().slice(0, 10);
+
+  it('suit la distance, la ville et le délai du vendeur', async () => {
+    expect((await quote('London')).deliveryFee).toBeNull();
+    await setPlan().expect(200);
+    const near = await quote('London');
+    expect(near).toMatchObject({ deliveryFee: 1000, total: 13000 });
+    expect(near.deliveryStart).toBe(`${inDays(1)}T13:00:00.000Z`);
+    expect(near.deliveryEnd).toBe(`${inDays(1)}T17:00:00.000Z`);
+    expect((await quote('Nzeng Ayong')).deliveryFee).toBe(2000);
+    const trip = await quote('Port-Gentil');
+    expect(trip.deliveryFee).toBe(6000);
+    expect(trip.deliveryStart).toBe(`${inDays(3)}T13:00:00.000Z`);
+    for (const place of ['Okala', 'Oyem', 'Ailleurs', undefined]) {
+      expect(await quote(place)).toMatchObject({
+        deliveryFee: null,
+        deliveryStart: null,
+        total: 12000,
+      });
+    }
+  });
+
+  it('compte un colis par boutique, et attend le jour du dernier', async () => {
+    await setPlan();
+    const both = [ids.vendeurRouge, ids.rivalNoir];
+    expect((await quote('London', both)).deliveryFee).toBeNull();
+    await setPlan({ ...plan, near: 30000, days: 5 }, 'rival').expect(200);
+    const sum = await quote('London', both);
+    expect(sum.deliveryFee).toBe(31000);
+    expect(sum.deliveryStart).toContain(inDays(5));
+    const same = await quote('London', [ids.vendeurRouge, ids.vendeurNoir]);
+    expect(same.deliveryFee).toBe(1000);
+  });
+
+  it.each([
+    ['un quartier inconnu', { from: 'Paris' }],
+    ['des frais négatifs', { near: -1 }],
+    ['des frais oubliés', { near: undefined }],
+    ['des heures à l’envers', { start: '18:00', end: '14:00' }],
+    ['une heure impossible', { start: '25:00' }],
+    ['trop de jours', { days: 400 }],
+    ['une ville inconnue', { places: [{ place: 'X', fee: 1, days: 1 }] }],
+    [
+      'une ville en double',
+      { places: [plan.places[0], { ...plan.places[0], fee: 1 }] },
+    ],
+    ['un champ inconnu', { remise: 1 }],
+    ['un montant minimum nul', { freeFrom: 0 }],
+    [
+      'une livraison gratuite avec un quartier payant',
+      {
+        near: 0,
+        mid: 0,
+        far: 0,
+        places: [{ place: 'Okala', fee: 1, days: 1 }],
+      },
+    ],
+  ])('refuse %s', async (_, extra) => {
+    await setPlan({ ...plan, ...extra }).expect(400);
+  });
+
+  it('offre la livraison dès le montant choisi, sauf hors de Libreville', async () => {
+    await setPlan({ ...plan, freeFrom: 22000 }).expect(200);
+    expect(await quote('London')).toMatchObject({
+      deliveryFee: 1000,
+      freeDeliveryIn: 10000,
+    });
+    const both = [ids.vendeurRouge, ids.vendeurNoir];
+    expect(await quote('London', both)).toMatchObject({
+      deliveryFee: 0,
+      freeDeliveryIn: null,
+      total: 22000,
+    });
+    expect((await quote('Port-Gentil', both)).deliveryFee).toBe(6000);
+    // Les achats dans une autre boutique ne comptent pas.
+    await setPlan(plan, 'rival').expect(200);
+    const other = await quote('London', [ids.vendeurRouge, ids.rivalNoir]);
+    expect(other.deliveryFee).toBe(2000);
+  });
+
+  describe('avec des promotions', () => {
+    const promote = (extra: object, who = 'vendeur') =>
+      as(who).post('/promotions', {
+        productId: ids.vendeurProduct,
+        type: 'PERCENTAGE',
+        value: 10,
+        startAt: new Date(Date.now() - 1000).toISOString(),
+        endAt: new Date(Date.now() + 3600e3).toISOString(),
+        ...extra,
+      });
+
+    it('applique toujours la plus avantageuse', async () => {
+      await promote({ value: 5 }).expect(201);
+      await promote({ type: 'FIXED', value: 5000 }).expect(201);
+      const { items } = await quote();
+      expect(items[0]).toMatchObject({
+        unitPrice: 7000,
+        originalUnitPrice: 12000,
+      });
+    });
+
+    it('fait le rabais dès 2 articles, modèles mélangés, jusque dans la commande', async () => {
+      await promote({ minQuantity: 2 }).expect(201);
+      expect((await quote()).subtotal).toBe(12000);
+      const both = [ids.vendeurRouge, ids.vendeurNoir];
+      expect((await quote(undefined, both)).subtotal).toBe(19800);
+      const { body } = await guestOrder().expect(201);
+      expect(body.totalAmount).toBe(21600);
+
+      const cart = as('client');
+      for (const variantId of both) {
+        await cart.post('/cart/items', { variantId, quantity: 1 }).expect(201);
+      }
+      const { body: seen } = await cart.get('/cart').expect(200);
+      expect(
+        seen.items.map((i: { unitPrice: number }) => i.unitPrice).sort(),
+      ).toEqual([10800, 9000]);
+    });
+
+    it('refuse une commande dont la promotion vient de finir', async () => {
+      const { body: promo } = await promote({}).expect(201);
+      const { subtotal } = await quote();
+      await prisma.promotion.update({
+        where: { id: promo.id },
+        data: { endAt: new Date(Date.now() - 500) },
+      });
+      const items = [{ variantId: ids.vendeurRouge, quantity: 1 }];
+      const late = await guestOrder({ items, agreedSubtotal: subtotal });
+      expect(late.status).toBe(409);
+      expect(await stock(ids.vendeurRouge)).toBe(5);
+      await guestOrder({ items, agreedSubtotal: 12000 }).expect(201);
+    });
+
+    it.each([{ minQuantity: 0 }, { minQuantity: 1.5 }, { value: 96 }])(
+      'refuse %j',
+      async (extra) => {
+        await promote(extra).expect(400);
+      },
+    );
+  });
+
+  it('ne compte que les ventes livrées', async () => {
+    const { body } = await guestOrder().expect(201);
+    const sold = async () =>
+      (await as().get(`/products/${ids.vendeurProduct}`).expect(200)).body.sold;
+    expect(await sold()).toBe(0);
+    await prisma.order.update({
+      where: { id: body.id },
+      data: { status: 'PAID' },
+    });
+    expect(await sold()).toBe(2);
+  });
+
+  it("n'est modifiable que par le vendeur ou l'administrateur", async () => {
+    const url = `/products/${ids.vendeurProduct}`;
+    await as('rival').patch(url, { delivery: plan }).expect(403);
+    await as('client').patch(url, { delivery: plan }).expect(403);
+    await as('admin').patch(url, { delivery: plan }).expect(200);
+    // Changer le nom seul garde la livraison.
+    await as('vendeur').patch(url, { title: 'Sac neuf' }).expect(200);
+    expect((await quote('London')).deliveryFee).toBe(1000);
+  });
+
+  it('garde le jour, les frais et le lieu acceptés par le client', async () => {
+    await setPlan();
+    const { deliveryFee: fee, deliveryStart: start } = await quote('London');
+    await at('London', { agreedDelivery: { fee: 1, start } }).expect(409);
+    await at('London', {
+      agreedDelivery: { fee, start: '2020-01-01T00:00:00Z' },
+    }).expect(409);
+    expect(await stock(ids.vendeurRouge)).toBe(5);
+    const { body } = await at('London', {
+      agreedDelivery: { fee, start },
+      guestEmail: 'awa@test.local',
+    }).expect(201);
+    expect(body).toMatchObject({
+      deliveryFee: 1000,
+      deliveryStart: start,
+      totalAmount: 25000,
+      prepayDelivery: false,
+      address: {
+        addressLine: 'London',
+        city: 'Grand Libreville',
+        country: 'Gabon',
+      },
+    });
+    await settle();
+    const mail = mails.find((m) => m.to === 'awa@test.local');
+    expect(mail?.html).toMatch(/Livraison prévue.*entre 14:00 et 18:00/);
+    // Un nouveau tarif ne change pas une commande déjà passée.
+    await setPlan({ ...plan, near: 9000 });
+    const old = await prisma.order.findUniqueOrThrow({
+      where: { id: body.id },
+    });
+    expect(old.deliveryFee).toBe(1000);
+  });
+
+  it('laisse payer les frais avant le voyage du colis', async () => {
+    await setPlan();
+    const { body } = await at('Port-Gentil', { prepayDelivery: true }).expect(
+      201,
+    );
+    expect(body).toMatchObject({
+      prepayDelivery: true,
+      deliveryPaidAt: null,
+      deliveryType: 'INTER_CITY',
+      totalAmount: 30000,
+      address: { city: 'Port-Gentil', addressLine: '' },
+    });
+    await settle();
+    const { body: notes } = await as('vendeur').get('/notifications');
+    expect(notes[0].message).toContain('payer la livraison avant');
+
+    const change = (who: string, dto: object) =>
+      as(who).patch(
+        who === 'admin'
+          ? `/admin/orders/${body.id}`
+          : `/orders/vendor/${body.id}`,
+        dto,
+      );
+    await change('rival', { deliveryPaid: true }).expect(404);
+    const start = '2027-01-05T09:00:00.000Z';
+    await change('vendeur', {
+      deliveryPaid: true,
+      deliveryStart: start,
+    }).expect(200);
+    await change('vendeur', { deliveryFee: 1 }).expect(400);
+    await change('vendeur', { deliveryEnd: '2027-01-05T08:00:00Z' }).expect(
+      400,
+    );
+    const { body: seen } = await as()
+      .post('/orders/track', { orderId: body.id, phone: '690112233' })
+      .expect(200);
+    expect(seen).toMatchObject({ deliveryStart: start, deliveryEnd: null });
+    expect(seen.deliveryPaidAt).not.toBeNull();
+    expect(seen.tracking.map((t: { label: string }) => t.label)).toEqual(
+      expect.arrayContaining([
+        'Frais de livraison reçus',
+        'Livraison prévue mardi 5 janvier à 10:00',
+      ]),
+    );
+    await change('admin', { deliveryPaid: false, deliveryFee: 5000 }).expect(
+      200,
+    );
+    // Sans tarif, il n'y a rien à payer d'avance.
+    const unknown = await at('Oyem', { prepayDelivery: true }).expect(201);
+    expect(unknown.body.prepayDelivery).toBe(false);
+    await as('admin')
+      .patch(`/admin/orders/${unknown.body.id}`, { deliveryPaid: true })
+      .expect(400);
+  });
+
+  it('ne laisse pas un vendeur toucher une commande partagée', async () => {
+    const { body } = await guestOrder({
+      items: [
+        { variantId: ids.vendeurNoir, quantity: 1 },
+        { variantId: ids.rivalNoir, quantity: 1 },
+      ],
+    }).expect(201);
+    await as('vendeur')
+      .patch(`/orders/vendor/${body.id}`, { deliveryFee: 1 })
+      .expect(403);
+  });
+
+  it('donne la liste des quartiers et des villes', async () => {
+    const { body } = await as().get('/products/delivery-places').expect(200);
+    expect(body.districts.length).toBeGreaterThan(90);
+    expect(body.cities).toContain('Port-Gentil');
   });
 });
 
