@@ -417,6 +417,7 @@ export class CouriersService {
     courier: Pick<CourierProfile, 'id' | 'userId'>,
     title: string,
     message: string,
+    offer?: { lines: string[]; deliveryId: number },
   ) {
     try {
       await this.notifications.notifyCourier(courier.id, { title, message });
@@ -424,7 +425,9 @@ export class CouriersService {
         where: { id: courier.userId },
         select: { email: true },
       });
-      if (user) await this.email.sendCourierNotice(user.email, title, message);
+      if (user) {
+        await this.email.sendCourierNotice(user.email, title, message, offer);
+      }
     } catch (error) {
       this.logger.error(`Livreur ${courier.id} : message en échec`, error);
     }

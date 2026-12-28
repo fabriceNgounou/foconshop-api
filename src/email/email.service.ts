@@ -252,13 +252,21 @@ export class EmailService {
     );
   }
 
-  sendCourierNotice(email: string, title: string, text: string) {
+  sendCourierNotice(
+    email: string,
+    title: string,
+    text: string,
+    offer?: { lines: string[]; deliveryId: number },
+  ) {
+    const list = offer
+      ? `<ul>${offer.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`
+      : '';
     return this.send(
       email,
       title,
       layout(
         esc(title),
-        `<p>${esc(text)}</p>${button(`${this.siteUrl}/livreur`, 'Ouvrir mon espace livreur')}`,
+        `<p>${esc(text)}</p>${list}${button(`${this.siteUrl}/livreur${offer ? `?livraison=${offer.deliveryId}` : ''}`, offer ? 'Voir la commande' : 'Ouvrir mon espace livreur')}`,
       ),
     );
   }

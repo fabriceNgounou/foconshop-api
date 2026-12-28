@@ -10,12 +10,13 @@ import { Cron } from '@nestjs/schedule';
 import { randomInt } from 'crypto';
 import { isDistrict } from '../common/gabon';
 import { deleteUpload } from '../common/uploads';
-import { wishLabel } from '../common/delivery';
+import { deliveryLabel, wishLabel } from '../common/delivery';
 import { NotificationService } from '../notifications/notification.service';
 import { OrderActor, OrdersService } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CouriersService } from './couriers.service';
 import {
+  AmountDto,
   CancelDeliveryDto,
   DeliverDto,
   PayDecisionDto,
@@ -52,7 +53,7 @@ export class DeliveriesService {
 
   /* -------------------------- ADMIN ET VENDEUR ---------------------------- */
 
-  /** Livreurs validés, avec les colis qu'ils ont déjà. */
+  /** Livreurs validés, avec les colis qu'ils ont déjà et où ils vont. */
   async available() {
     const list = await this.prisma.courierProfile.findMany({
       where: { status: 'APPROVED' },
@@ -60,13 +61,21 @@ export class DeliveriesService {
         id: true,
         fullName: true,
         vehicle: true,
-        _count: {
-          select: { deliveries: { where: { status: { in: [...TAKEN] } } } },
+        deliveries: {
+          where: { status: { in: [...TAKEN] } },
+          select: { order: { select: { address: true } } },
         },
       },
-      orderBy: { fullName: 'asc' },
+      // Ordre fixe : le livreur n° 1 reste le n° 1.
+      orderBy: { id: 'asc' },
     });
-    return list.map(({ _count, ...c }) => ({ ...c, busy: _count.deliveries }));
+    return list.map(({ deliveries, ...c }) => ({
+      ...c,
+      busy: deliveries.length,
+      places: [
+        ...new Set(deliveries.map((d) => placeOf(d.order)).filter(Boolean)),
+      ],
+    }));
   }
 
   private async lockOrder(tx: Tx, orderId: number, actor: OrderActor) {
@@ -86,7 +95,7 @@ export class DeliveriesService {
   async propose(orderId: number, dto: ProposeDto, actor: OrderActor) {
     // Le vendeur ne fixe pas un montant que FoconShop paie : il reste à convenir.
     const pay = actor.role === 'admin' ? (dto.pay ?? null) : null;
-    const order = await this.prisma.$transaction(async (tx) => {
+    const offer = await this.prisma.$transaction(async (tx) => {
       const { order, active } = await this.lockOrder(tx, orderId, actor);
       if (order.status !== 'CONFIRMED') {
         throw new BadRequestException(
@@ -125,7 +134,7 @@ export class DeliveriesService {
           data: { status: 'CANCELLED', closedAt: new Date() },
         });
       }
-      await tx.delivery.create({
+      const { id } = await tx.delivery.create({
         data: {
           orderId,
           courierId: dto.courierId ?? null,
@@ -133,14 +142,14 @@ export class DeliveriesService {
           code: String(randomInt(1000, 10000)),
         },
       });
-      return order;
+      return { ...order, deliveryId: id };
     });
-    void this.announceOffer(order, dto.courierId, pay);
+    void this.announceOffer(offer, dto.courierId, pay);
     return { message: 'Livraison proposée' };
   }
 
   private async announceOffer(
-    order: Parameters<typeof placeOf>[0] & { id: number },
+    order: FullDelivery['order'] & { deliveryId: number },
     courierId: number | undefined,
     pay: number | null,
   ) {
@@ -148,15 +157,28 @@ export class DeliveriesService {
       where: { status: 'APPROVED', ...(courierId && { id: courierId }) },
       select: { id: true, userId: true },
     });
+    const when = order.deliveryStart
+      ? deliveryLabel(order.deliveryStart, order.deliveryEnd)
+      : wishLabel(order);
+    // Le client n'est nommé qu'après l'accord du livreur, dans son espace.
+    const lines = [
+      ...order.items.map(
+        (i) =>
+          `${i.quantity} × ${i.name}${i.variantName ? ` (${i.variantName})` : ''}`,
+      ),
+      `À encaisser : ${cashOf(order)} FCFA`,
+      ...(when ? [`Livraison : ${when}`] : []),
+    ];
     for (const courier of targets) {
       await this.couriers.tell(
         courier,
-        'Nouvelle livraison proposée',
+        `Commande n° ${order.id} à livrer`,
         `${placeOf(order) || 'Lieu à préciser'}. ${pay === null ? 'Prix à convenir avec FoconShop' : `Vous gagnez ${Math.round(pay)} FCFA`}. ${
           courierId
             ? 'Acceptez ou refusez-la.'
             : 'Le premier livreur qui accepte la prend.'
         }`,
+        { lines, deliveryId: order.deliveryId },
       );
     }
   }
@@ -262,6 +284,56 @@ export class DeliveriesService {
       message: `${total} FCFA pour ${list.length} livraison(s). Si ce n’est pas le prix convenu, appelez FoconShop.`,
     });
     return this.couriers.overview();
+  }
+
+  /**
+   * Fin de livraison : le montant convenu entre dans le compte du livreur.
+   * Le vendeur l'écrit une fois ; ensuite seul l'administrateur le corrige.
+   */
+  async priceOrder(orderId: number, { amount }: AmountDto, actor: OrderActor) {
+    const delivery = await this.prisma.$transaction(async (tx) => {
+      await this.lockOrder(tx, orderId, actor);
+      const last = await tx.delivery.findFirst({
+        where: { orderId },
+        orderBy: { id: 'desc' },
+      });
+      if (last?.status !== 'DELIVERED') {
+        throw new BadRequestException(
+          'Le montant s’écrit quand la livraison est terminée',
+        );
+      }
+      const { count } = await tx.delivery.updateMany({
+        where: {
+          id: last.id,
+          payPaidAt: null,
+          ...(actor.role !== 'admin' && { pay: null }),
+        },
+        data: { pay: amount },
+      });
+      if (!count) {
+        throw new BadRequestException(
+          last.payPaidAt
+            ? 'Cette livraison est déjà payée au livreur'
+            : 'Le montant est déjà écrit : demandez à l’administrateur de le corriger',
+        );
+      }
+      return last;
+    });
+    if (delivery.courierId) {
+      await this.notifications.notifyCourier(delivery.courierId, {
+        title: `Commande n° ${orderId} : ${amount} FCFA ajoutés à votre compte`,
+        message:
+          'Si ce n’est pas le montant convenu, appelez FoconShop avant la paye.',
+      });
+    }
+    if (actor.role !== 'admin') {
+      await this.notifications.notifyAdmins({
+        title: `Montant du livreur, commande n° ${orderId}`,
+        message: `Le vendeur a écrit ${amount} FCFA pour ${delivery.courierName}. Vérifiez avant la paye.`,
+        type: NotificationType.COURIER,
+      });
+    }
+    return { message: 'Montant ajouté au compte du livreur' };
   }
 
   async codeSent(id: number) {
@@ -699,15 +771,17 @@ function placeOf(order: { address: { addressLine: string; city: string } }) {
     : order.address.city;
 }
 
+/** Ce que le client paie à la porte. */
+const cashOf = (order: FullDelivery['order']) =>
+  order.totalAmount - (order.deliveryPaidAt ? (order.deliveryFee ?? 0) : 0);
+
 const brief = (d: FullDelivery) => ({
   id: d.id,
   orderId: d.orderId,
   forMe: d.courierId !== null,
   place: placeOf(d.order),
   pay: d.pay,
-  cash:
-    d.order.totalAmount -
-    (d.order.deliveryPaidAt ? (d.order.deliveryFee ?? 0) : 0),
+  cash: cashOf(d.order),
   deliveryStart: d.order.deliveryStart,
   deliveryEnd: d.order.deliveryEnd,
   wish: wishLabel(d.order),

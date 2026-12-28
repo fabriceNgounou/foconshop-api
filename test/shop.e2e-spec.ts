@@ -1194,6 +1194,7 @@ describe('Livreurs', () => {
     const { body } = await as('admin').post('/admin/couriers/link').expect(200);
     return body.settings.inviteCode as string;
   };
+  let applied = 0;
   const apply = async (
     who: string,
     code: string,
@@ -1201,7 +1202,10 @@ describe('Livreurs', () => {
     files = ['idDocument', 'photo'],
   ) => {
     const invite = await as().get(`/couriers/invite/${code}`);
-    const req = as(who).post('/couriers/apply');
+    const req = as(who)
+      .post('/couriers/apply')
+      // Une adresse par dossier : la limite d'inscriptions n'est pas testée ici.
+      .set('x-real-ip', `10.1.0.${++applied}`);
     const fields = {
       ...dossier,
       code,
@@ -1481,6 +1485,88 @@ describe('Livreurs', () => {
       courierId: null,
       courierName: 'Jean Moussavou',
     });
+  });
+
+  it('envoie la commande au livreur choisi, par e-mail et avec sa direction', async () => {
+    const id = await hire('client', await link());
+    const orderId = await confirmed();
+    mails.length = 0;
+    await as('vendeur')
+      .post(`/vendor-deliveries/orders/${orderId}`, { courierId: id })
+      .expect(200);
+    await settle();
+    const d = (await tasks('client')).offers[0].id as number;
+    const mail = mails.find((m) => m.subject.includes(`n° ${orderId}`))!;
+    expect(mail.html).toContain(`/livreur?livraison=${d}`);
+    expect(mail.html).toContain('London');
+    expect(mail.html).toContain('À encaisser');
+    for (const secret of ['Awa', '690', 'Portail', 'Sonnez'])
+      expect(mail.html).not.toContain(secret);
+    // Le vendeur a le numéro du livreur pour lui écrire, le client non.
+    const mine = (
+      await as('vendeur').get('/orders/vendor/my-orders').expect(200)
+    ).body;
+    const order = mine.find((o: { id: number }) => o.id === orderId);
+    expect(order.deliveries[0].courier.phone).toBeTruthy();
+    expect(
+      JSON.stringify(await track(orderId, claimKey(orderId))),
+    ).not.toContain(order.deliveries[0].courier.phone);
+    const list = async () =>
+      (await as('vendeur').get('/vendor-deliveries/available').expect(200))
+        .body;
+    expect((await list())[0]).toMatchObject({ id, busy: 0, places: [] });
+    await as('client').post(`/couriers/deliveries/${d}/accept`).expect(200);
+    expect((await list())[0]).toMatchObject({
+      busy: 1,
+      places: ['London, Grand Libreville'],
+    });
+  });
+
+  it('cumule les montants écrits par le vendeur ou l’administrateur jusqu’à la paye', async () => {
+    const id = await hire('client', await link());
+    const finish = async () => {
+      const orderId = await confirmed();
+      await as('vendeur')
+        .post(`/vendor-deliveries/orders/${orderId}`, { courierId: id })
+        .expect(200);
+      const d = (await tasks('client')).offers[0].id as number;
+      for (const step of ['accept', 'pickup', 'depart'])
+        await as('client')
+          .post(`/couriers/deliveries/${d}/${step}`)
+          .expect(200);
+      await as('vendeur')
+        .post(`/vendor-deliveries/orders/${orderId}/price`, { amount: 1500 })
+        .expect(400);
+      const { code } = (await track(orderId, claimKey(orderId))).courier;
+      await drop(d, code).expect(200);
+      return { orderId, d };
+    };
+    const one = await finish();
+    const two = await finish();
+    const vendor = (orderId: number, amount: unknown, who = 'vendeur') =>
+      as(who).post(`/vendor-deliveries/orders/${orderId}/price`, { amount });
+    await vendor(one.orderId, 1500, 'rival').expect(404);
+    await vendor(one.orderId, -1).expect(400);
+    await vendor(one.orderId, 1500).expect(200);
+    expect((await tasks('client')).payDue).toBe(1500);
+    // Le vendeur ne revient pas dessus, l'administrateur corrige.
+    await vendor(one.orderId, 9000).expect(400);
+    const admin = (orderId: number, amount: number) =>
+      as('admin').post(`/admin/couriers/orders/${orderId}/price`, { amount });
+    await admin(one.orderId, 2000).expect(200);
+    await admin(two.orderId, 1000).expect(200);
+    expect((await tasks('client')).payDue).toBe(3000);
+    await as('vendeur')
+      .post(`/admin/couriers/${id}/settle`, { what: 'pay', ids: [one.d] })
+      .expect(403);
+    await as('admin')
+      .post(`/admin/couriers/${id}/settle`, {
+        what: 'pay',
+        ids: [one.d, two.d],
+      })
+      .expect(200);
+    expect((await tasks('client')).payDue).toBe(0);
+    await admin(one.orderId, 5000).expect(400);
   });
 
   it('bloque le code après cinq essais ; l’administrateur peut confirmer', async () => {
