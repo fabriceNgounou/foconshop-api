@@ -20,6 +20,7 @@ import { Roles } from '../auth/roles.decorator';
 import { CouriersService } from './couriers.service';
 import { DeliveriesService } from './deliveries.service';
 import {
+  AmountDto,
   AskDetailsDto,
   CourierSettingsDto,
   CourierStatusDto,
@@ -68,6 +69,15 @@ export class AdminCouriersController {
     @Body() dto: ProposeDto,
   ) {
     return this.deliveries.propose(orderId, dto, { role: 'admin' });
+  }
+
+  @Post('orders/:orderId/price')
+  @HttpCode(200)
+  priceOrder(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Body() dto: AmountDto,
+  ) {
+    return this.deliveries.priceOrder(orderId, dto, { role: 'admin' });
   }
 
   @Delete('orders/:orderId')

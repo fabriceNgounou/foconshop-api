@@ -111,8 +111,10 @@ const ORDER_INCLUDE = {
       courierPhone: true,
       pickedUpAt: true,
       cancelReason: true,
+      pay: true,
+      payPaidAt: true,
       // À qui elle est proposée, avant sa réponse
-      courier: { select: { fullName: true } },
+      courier: { select: { fullName: true, phone: true } },
     },
   },
   // Étoiles déjà données par le client

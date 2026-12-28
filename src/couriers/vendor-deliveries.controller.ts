@@ -14,7 +14,7 @@ import type { Request } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { VendorApprovedGuard } from '../vendor/guards/vendor-approved.guard';
 import { DeliveriesService } from './deliveries.service';
-import { ProposeDto } from './dto';
+import { AmountDto, ProposeDto } from './dto';
 
 type VendorRequest = Request & { user: { vendorId: number } };
 
@@ -37,6 +37,19 @@ export class VendorDeliveriesController {
     @Body() dto: ProposeDto,
   ) {
     return this.deliveries.propose(orderId, dto, {
+      role: 'vendor',
+      vendorId: req.user.vendorId,
+    });
+  }
+
+  @Post('orders/:orderId/price')
+  @HttpCode(200)
+  price(
+    @Req() req: VendorRequest,
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Body() dto: AmountDto,
+  ) {
+    return this.deliveries.priceOrder(orderId, dto, {
       role: 'vendor',
       vendorId: req.user.vendorId,
     });

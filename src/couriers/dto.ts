@@ -186,6 +186,14 @@ export class PriceDto {
   total: number;
 }
 
+/** Montant convenu pour une commande livrée. */
+export class AmountDto {
+  @IsInt({ message: 'Indiquez le montant convenu, en FCFA' })
+  @Min(0)
+  @Max(1_000_000)
+  amount: number;
+}
+
 const toNumber = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim() ? Number(value) : value;
 
